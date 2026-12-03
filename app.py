@@ -211,6 +211,19 @@ def get_repository(
     )
 
 
+def _repository_connection_alive(repository: Any) -> bool:
+    try:
+        connection = getattr(repository, "connection", None)
+        if connection is None and hasattr(repository, "local"):
+            connection = getattr(repository.local, "connection", None)
+        if connection is None:
+            return False
+        connection.execute("SELECT 1").fetchone()
+        return True
+    except Exception:
+        return False
+
+
 def _get_context() -> tuple[Any, str]:
     owner_id = str(_secret("GOOGLE_OWNER_ID", _secret("LOCAL_OWNER_ID", "local-user")))
     spreadsheet_id = str(_secret("GOOGLE_SHEETS_ID", "") or "")
@@ -228,8 +241,21 @@ def _get_context() -> tuple[Any, str]:
         credentials_json,
         db_path,
         pseudonym_secret,
-        repository_version="investor-briefing-1",
+        repository_version="investor-briefing-2",
     )
+    if not _repository_connection_alive(repository):
+        # Streamlit may retain a resource whose sqlite connection was closed
+        # while the app process was hot-reloading. Clear only that resource;
+        # the database file and remote data remain untouched.
+        get_repository.clear()
+        repository = get_repository(
+            owner_id,
+            spreadsheet_id,
+            credentials_json,
+            db_path,
+            pseudonym_secret,
+            repository_version="investor-briefing-2-reconnected",
+        )
     return repository, owner_id
 
 
