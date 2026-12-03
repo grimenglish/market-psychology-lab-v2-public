@@ -351,6 +351,13 @@ def _render_upload_dropzone(
         """,
         unsafe_allow_html=True,
     )
+    uploaded = st.file_uploader(
+        "카카오톡 TXT 파일을 여기로 드래그하거나 클릭해 선택",
+        type=["txt"],
+        key=f"{key_prefix}_file",
+        help="카카오톡 대화방에서 내보낸 .txt 파일을 사용하세요.",
+        disabled=not sources,
+    )
     if not sources:
         st.info("먼저 분석할 표본을 하나 만들면 바로 업로드할 수 있습니다.")
         with st.expander("첫 표본 만들기", expanded=True):
@@ -376,12 +383,6 @@ def _render_upload_dropzone(
             key=f"{key_prefix}_raw",
             help="기본값은 원문 대신 가명과 개인정보 마스킹 문장만 저장합니다.",
         )
-    uploaded = st.file_uploader(
-        "카카오톡 TXT 파일을 여기로 드래그하거나 클릭해 선택",
-        type=["txt"],
-        key=f"{key_prefix}_file",
-        help="카카오톡 대화방에서 내보낸 .txt 파일을 사용하세요.",
-    )
     if uploaded:
         st.caption(f"선택됨: {uploaded.name} · {uploaded.size / 1024:.1f} KB")
         if st.button(
