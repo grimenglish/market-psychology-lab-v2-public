@@ -1,7 +1,7 @@
 시장심리 웹서비스 V2 개발 인수인계
 
 작성일: 2026-12-03
-버전: 2.0.0 핵심 골격
+버전: 2.0.0 핵심 골격 / 배포 준비
 
 1. 이번 단계 결과
 
@@ -19,6 +19,10 @@
 - 애매한 발언의 선택적 AI 재분석과 월별 호출 상한, 수동 정정 이력을 추가했다.
 - V1 JSON 구조가 다를 때 원본을 보존하는 legacy_baselines 마이그레이션 경로를 추가했다.
 - JSON, CSV 백업과 복구 화면을 추가했다.
+- pytest 8개 테스트가 통과했고, Streamlit smoke 응답 200을 확인했다.
+- 실제 카카오톡 TXT 105,018건을 파싱했고, 동일 파일 재업로드는 0건, 부분 겹침 업로드의 초과 발생분 보존을 확인했다.
+- GitHub 비공개 저장소 grimenglish/market-psychology-lab-v2를 만들고 main 브랜치로 소스를 업로드했다.
+- Google Sheets 비공개 문서 Market Psychology Lab V2를 만들고 고정 탭/열 계약을 구성했다.
 
 2. 실행 방법
 
@@ -36,11 +40,12 @@ streamlit run app.py
 - Google Sheets 운영 시 PSEUDONYM_SECRET을 고정 Secrets로 설정해야 가명과 중복 키가 유지된다.
 - Google Sheets는 RLS가 아니므로 사용자별 비공개 시트를 권장한다.
 
-4. 아직 확인하지 못한 항목
+4. 원격 배포 상태
 
-- 현재 개발 PC에서 Python 실행 파일이 확인되지 않아 pytest와 Streamlit 실제 실행은 하지 못했다.
-- Streamlit Cloud 또는 GitHub 원격 저장소에 배포하지 않았다.
-- Google 계정, 서비스 계정, 시트 ID를 이 세션에 제공받지 않아 실제 원격 동기화는 하지 않았다.
+- GitHub: 완료. 저장소는 비공개이며 원본 카카오톡 TXT와 로컬 DB는 업로드하지 않았다.
+- Streamlit Community Cloud: 무료 워크스페이스에서 새 비공개 앱의 Deploy 버튼이 비활성화되어 완료하지 못했다. 화면에 "You can only have one private app per workspace on Community Cloud"가 표시됐다. 기존 앱을 덮어쓰거나 공개 전환하지 않았다.
+- Google Sheets: 문서 생성 및 레이아웃 구성 완료. 문서 ID는 1wVsSDCJvrtHXZsS3MRGfnShKXx1qk3RQxC2SsrEGDls이며 현재 소유자 전용이다.
+- Google Sheets 원격 동기화: 서비스 계정 생성, 시트 공유, Streamlit Secrets 입력이 남아 있다. 이 작업은 비밀키/권한 변경이 포함되므로 실행 직전 확인 후 진행한다.
 - 이전 V1 JSON의 실제 파일이 없어 기존 25명 기준 목록의 자동 매핑은 보류했다.
 - 실제 시장 데이터 연동과 백테스트는 검증 가능한 자료 소스를 정한 뒤 별도 단계로 진행한다.
 
