@@ -898,13 +898,18 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     st.markdown('<div class="section-label">현재 표본 요약</div>', unsafe_allow_html=True)
     source_id = _source_selector(repository, owner_id, key="dashboard_source")
     overview = repository.overview(owner_id, source_id)
-    cols = st.columns(6)
-    cols[0].metric("메시지", f"{overview['messages']:,}")
-    cols[1].metric("투자 관련 표본", f"{overview['relevant']:,}")
-    cols[2].metric("투자 관련률", _fmt_pct(overview["classification_rate"]))
-    cols[3].metric("방향성 확실 발언", f"{overview['directional']:,}")
-    cols[4].metric("참여자", f"{overview['participants']:,}")
-    cols[5].metric("비꼼 의심", f"{overview['sarcasm_suspected']:,}")
+    metric_cards = (
+        ("메시지", f"{overview['messages']:,}"),
+        ("투자 관련 표본", f"{overview['relevant']:,}"),
+        ("투자 관련률", _fmt_pct(overview["classification_rate"])),
+        ("방향성 확실 발언", f"{overview['directional']:,}"),
+        ("참여자", f"{overview['participants']:,}"),
+        ("비꼼 의심", f"{overview['sarcasm_suspected']:,}"),
+    )
+    for start in (0, 3):
+        cols = st.columns(3)
+        for column, (label, value) in zip(cols, metric_cards[start : start + 3]):
+            column.metric(label, value)
 
     metrics = repository.daily_metrics(owner_id, source_id)
     _render_investor_briefing(repository, owner_id, source_id, metrics)
