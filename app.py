@@ -23,6 +23,108 @@ st.set_page_config(
 )
 
 
+PAGE_LABELS = {
+    "dashboard": "종합 대시보드",
+    "open_chat": "오픈채팅 분석",
+    "contacts": "지인 투자심리",
+    "upload": "TXT 업로드",
+    "review": "발언 검토",
+    "participants": "참여자 추적",
+    "data": "데이터 관리",
+    "settings": "환경설정",
+}
+
+
+def _inject_styles() -> None:
+    st.markdown(
+        """
+        <style>
+        :root {
+            --ink: #172b4d;
+            --muted: #6b7a90;
+            --line: #e6ebf2;
+            --canvas: #f5f7fb;
+            --card: #ffffff;
+            --navy: #102a43;
+            --blue: #2f6fed;
+            --mint: #dff7ef;
+        }
+        [data-testid="stAppViewContainer"] {
+            background: radial-gradient(circle at 85% 0%, #eaf2ff 0, #f5f7fb 36%, #f5f7fb 100%);
+        }
+        [data-testid="stHeader"] { background: transparent; }
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #102a43 0%, #173b5c 100%);
+            border-right: 0;
+        }
+        [data-testid="stSidebar"] * { color: #eef6ff; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label {
+            border-radius: 12px;
+            padding: 8px 10px;
+            transition: background .2s ease;
+        }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+            background: rgba(255,255,255,.12);
+        }
+        [data-testid="stSidebar"] [data-testid="stRadio"] [aria-checked="true"] + div {
+            color: #ffffff;
+        }
+        .block-container { max-width: 1440px; padding-top: 2rem; padding-bottom: 4rem; }
+        .brand-lockup { padding: 1.25rem .25rem 1.5rem; }
+        .brand-mark {
+            display: inline-flex; width: 42px; height: 42px; align-items: center; justify-content: center;
+            border-radius: 14px; background: #dff7ef; color: #102a43; font-size: 1.25rem; margin-bottom: .7rem;
+        }
+        .brand-name { font-size: 1.08rem; font-weight: 800; letter-spacing: -.02em; }
+        .brand-sub { color: #a9c1d8 !important; font-size: .78rem; margin-top: .2rem; }
+        .side-note {
+            margin-top: 1.5rem; padding: .85rem .9rem; border: 1px solid rgba(255,255,255,.14);
+            border-radius: 14px; background: rgba(255,255,255,.08); color: #d7e5f3 !important; font-size: .78rem;
+        }
+        .eyebrow { color: var(--blue); font-size: .74rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+        .page-title { color: var(--ink); font-size: clamp(2rem, 4vw, 3.35rem); font-weight: 850; letter-spacing: -.055em; line-height: 1.05; margin: .35rem 0 .6rem; }
+        .page-subtitle { color: var(--muted); font-size: 1rem; margin-bottom: 1.5rem; }
+        .status-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .38rem .7rem; border-radius: 999px; background: #e7f8ef; color: #16724a; font-size: .76rem; font-weight: 750; }
+        .status-dot { width: 7px; height: 7px; border-radius: 99px; background: #23b26d; }
+        .hero-card, .panel-card {
+            border: 1px solid var(--line); border-radius: 24px; background: rgba(255,255,255,.92);
+            box-shadow: 0 14px 34px rgba(16,42,67,.07); padding: 1.2rem 1.25rem;
+        }
+        .hero-card { background: linear-gradient(135deg, #102a43 0%, #1e4c70 70%, #2f6fed 140%); color: white; padding: 1.5rem 1.6rem; }
+        .hero-card h3 { color: white; margin: 0 0 .35rem; font-size: 1.25rem; }
+        .hero-card p { color: #d8e8f5; margin: 0; font-size: .9rem; }
+        .hero-badge { float: right; border: 1px solid rgba(255,255,255,.25); color: #dff7ef; border-radius: 99px; padding: .35rem .65rem; font-size: .72rem; font-weight: 750; }
+        .upload-card { border: 1px solid #cfe0f5; border-radius: 24px; background: linear-gradient(135deg, #ffffff 0%, #f1f7ff 100%); padding: 1.35rem 1.4rem .9rem; margin: 1.2rem 0 1.5rem; }
+        .upload-card h3 { color: var(--ink); margin: 0 0 .25rem; font-size: 1.2rem; }
+        .upload-card p { color: var(--muted); margin: 0 0 .85rem; font-size: .88rem; }
+        .upload-hint { display: flex; gap: .6rem; align-items: center; color: #3d5873; font-size: .8rem; margin: .5rem 0 .1rem; }
+        [data-testid="stFileUploader"] {
+            border: 2px dashed #9fc0e8; border-radius: 18px; background: rgba(255,255,255,.72); padding: .35rem;
+        }
+        [data-testid="stFileUploader"] section { border: 0; background: transparent; }
+        [data-testid="stMetric"] { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 1rem 1rem .85rem; box-shadow: 0 8px 22px rgba(16,42,67,.045); }
+        [data-testid="stMetricLabel"] { color: var(--muted); }
+        [data-testid="stMetricValue"] { color: var(--ink); font-weight: 800; }
+        .section-label { color: var(--ink); font-size: 1.05rem; font-weight: 800; margin: 1.5rem 0 .7rem; }
+        .small-muted { color: var(--muted); font-size: .82rem; }
+        .stButton > button, .stDownloadButton > button { border-radius: 12px; font-weight: 750; min-height: 2.65rem; }
+        .stButton > button[kind="primary"] { background: var(--blue); border-color: var(--blue); }
+        div[data-testid="stExpander"] { border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.7); }
+        @media (max-width: 800px) {
+            .block-container { padding: 1rem .8rem 3rem; }
+            .page-title { font-size: 2.1rem; }
+            .hero-badge { float: none; display: inline-flex; margin-top: .8rem; }
+            .upload-card, .hero-card, .panel-card { border-radius: 18px; padding: 1rem; }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+_inject_styles()
+
+
 def _secret(name: str, default: Any = None) -> Any:
     try:
         if name in st.secrets:
@@ -139,9 +241,182 @@ def _fmt_pct(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
+def _page_header(eyebrow: str, title: str, subtitle: str) -> None:
+    st.markdown(
+        f"""
+        <div class="eyebrow">{eyebrow}</div>
+        <div class="page-title">{title}</div>
+        <div class="page-subtitle">{subtitle}</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _ingest_uploaded(
+    repository: Any,
+    owner_id: str,
+    source: dict[str, Any],
+    uploaded: Any,
+    *,
+    store_original: bool,
+) -> None:
+    data = uploaded.getvalue()
+    messages = parse_kakao_bytes(data, source_file=uploaded.name)
+    if not messages:
+        st.error("지원되는 카카오톡 형식의 메시지를 찾지 못했습니다.")
+        return
+    result = repository.ingest(
+        owner_id,
+        source,
+        messages,
+        file_name=uploaded.name,
+        file_hash=sha256_bytes(data),
+        store_original=store_original,
+    )
+    st.success(
+        f"처리 {result.total_rows:,}건 · 신규 저장 {result.inserted_rows:,}건 · "
+        f"중복 또는 기존 범위 {result.skipped_rows:,}건"
+    )
+    if isinstance(repository, GoogleSheetsRepository) and repository.last_error:
+        st.warning(repository.last_error)
+
+
+def _quick_source_form(repository: Any, owner_id: str, *, key_prefix: str) -> None:
+    with st.form(f"{key_prefix}_source_form"):
+        name = st.text_input(
+            "표본 이름",
+            placeholder="예: 곱버스·인버스방",
+            key=f"{key_prefix}_source_name",
+        )
+        left, right = st.columns(2)
+        with left:
+            source_kind = st.selectbox(
+                "분석 집단",
+                ["open_chat", "contact"],
+                format_func=lambda value: "오픈채팅" if value == "open_chat" else "지인",
+                key=f"{key_prefix}_source_kind",
+            )
+        with right:
+            group_kind = st.selectbox(
+                "그룹 구분",
+                ["long", "short", "general", "stock", "contact"],
+                format_func=lambda value: {
+                    "long": "롱방",
+                    "short": "숏방",
+                    "general": "일반방",
+                    "stock": "종목방",
+                    "contact": "지인 표본",
+                }[value],
+                key=f"{key_prefix}_group_kind",
+            )
+        consent = st.checkbox(
+            "투자 관련 발언만 분석하며, 지인 표본은 당사자 동의를 확인했습니다.",
+            value=source_kind == "open_chat",
+            key=f"{key_prefix}_consent",
+        )
+        submitted = st.form_submit_button("표본 만들고 계속하기", type="primary")
+    if submitted:
+        if not name.strip():
+            st.error("표본 이름을 입력하세요.")
+            return
+        if source_kind == "contact" and not consent:
+            st.error("지인 분석은 동의 확인이 필요합니다.")
+            return
+        repository.ensure_source(
+            owner_id,
+            name.strip(),
+            source_kind,
+            group_kind,
+            consent_confirmed=consent,
+        )
+        st.success("표본을 만들었습니다. 이제 TXT 파일을 올려 주세요.")
+        st.rerun()
+
+
+def _render_upload_dropzone(
+    repository: Any,
+    owner_id: str,
+    *,
+    key_prefix: str,
+    compact: bool = False,
+) -> None:
+    sources = _sources(repository, owner_id)
+    st.markdown(
+        """
+        <div class="upload-card">
+            <h3>대화 파일을 끌어다 놓으세요</h3>
+            <p>카카오톡 TXT 내보내기 파일을 올리면 새 메시지만 누적하고 심리를 자동 분류합니다.</p>
+            <div class="upload-hint">↳ 같은 파일을 다시 올려도 중복 저장하지 않습니다 · 원문은 기본 저장하지 않습니다</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if not sources:
+        st.info("먼저 분석할 표본을 하나 만들면 바로 업로드할 수 있습니다.")
+        with st.expander("첫 표본 만들기", expanded=True):
+            _quick_source_form(repository, owner_id, key_prefix=key_prefix)
+        return
+
+    options = {
+        f"{source['name']} · {source['source_kind']} · {source['group_kind']}": source
+        for source in sources
+    }
+    selector_col, privacy_col = st.columns([1.4, 1])
+    with selector_col:
+        selected = st.selectbox(
+            "저장할 표본",
+            list(options),
+            key=f"{key_prefix}_source",
+            label_visibility="collapsed" if compact else "visible",
+        )
+    with privacy_col:
+        store_original = st.checkbox(
+            "원문 저장 허용",
+            value=False,
+            key=f"{key_prefix}_raw",
+            help="기본값은 원문 대신 가명과 개인정보 마스킹 문장만 저장합니다.",
+        )
+    uploaded = st.file_uploader(
+        "카카오톡 TXT 파일을 여기로 드래그하거나 클릭해 선택",
+        type=["txt"],
+        key=f"{key_prefix}_file",
+        help="카카오톡 대화방에서 내보낸 .txt 파일을 사용하세요.",
+    )
+    if uploaded:
+        st.caption(f"선택됨: {uploaded.name} · {uploaded.size / 1024:.1f} KB")
+        if st.button(
+            "분석 시작 · 누적 저장",
+            key=f"{key_prefix}_process",
+            type="primary",
+            use_container_width=True,
+        ):
+            _ingest_uploaded(
+                repository,
+                owner_id,
+                options[selected],
+                uploaded,
+                store_original=store_original,
+            )
+
+
 def render_dashboard(repository: Any, owner_id: str) -> None:
-    st.title("시장심리 대시보드")
-    st.caption("규칙 기반 표본 분석. 수치는 투자 조언이나 시장 확정 판정이 아닙니다.")
+    _page_header(
+        "MARKET PSYCHOLOGY LAB",
+        "시장심리 대시보드",
+        "대화 속 전망·포지션·감정의 변화를 한 화면에서 확인하세요.",
+    )
+    st.markdown(
+        """
+        <div class="hero-card">
+            <span class="hero-badge"><span class="status-dot"></span> RULES ENGINE 2.0</span>
+            <h3>오늘의 심리 흐름을 시작하세요</h3>
+            <p>카카오톡 TXT를 업로드하면 메시지 중복을 정리하고, 가명화된 심리 지표를 자동으로 쌓습니다.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    _render_upload_dropzone(repository, owner_id, key_prefix="dashboard_upload", compact=True)
+    st.markdown('<div class="section-label">현재 표본 요약</div>', unsafe_allow_html=True)
     source_id = _source_selector(repository, owner_id, key="dashboard_source")
     overview = repository.overview(owner_id, source_id)
     cols = st.columns(6)
@@ -264,55 +539,16 @@ def _source_form(
 
 
 def render_upload(repository: Any, owner_id: str) -> None:
-    st.title("TXT 업로드 및 누적 저장")
-    st.write(
-        "전체 내보내기 파일을 다시 올려도 이미 저장된 메시지는 건너뜁니다. "
-        "같은 시각·같은 발언이 한 파일 안에서 여러 번 나타나면 발생 횟수를 보존합니다."
+    _page_header(
+        "INGEST & ANALYZE",
+        "TXT 업로드",
+        "파일 하나를 끌어다 놓으면 중복을 정리하고 누적 분석을 시작합니다.",
     )
-    with st.expander("새 표본 만들기"):
-        _source_form(repository, owner_id)
-
-    sources = _sources(repository, owner_id)
-    if not sources:
-        st.warning("먼저 표본을 만들어 주세요.")
-        return
-    options = {
-        f"{source['name']} | {source['source_kind']} | {source['group_kind']}": source
-        for source in sources
-    }
-    selected = st.selectbox("저장할 표본", list(options), key="upload_source")
-    source = options[selected]
-    store_original = st.checkbox(
-        "원문 저장 허용. 기본값은 원문 대신 가명과 개인정보 마스킹 문장만 저장합니다.",
-        value=False,
-    )
-    if source["source_kind"] == "contact":
-        st.warning("지인 표본은 투자 관련 발언만 포함하고, 사적인 내용은 업로드하지 마세요.")
-
-    uploaded = st.file_uploader("카카오톡 TXT 파일", type=["txt"], key="chat_file")
-    if uploaded and st.button("분석 및 누적 저장", type="primary"):
-        data = uploaded.getvalue()
-        messages = parse_kakao_bytes(data, source_file=uploaded.name)
-        if not messages:
-            st.error("지원되는 카카오톡 형식의 메시지를 찾지 못했습니다.")
-            return
-        result = repository.ingest(
-            owner_id,
-            source,
-            messages,
-            file_name=uploaded.name,
-            file_hash=sha256_bytes(data),
-            store_original=store_original,
-        )
-        st.success(
-            f"처리 {result.total_rows:,}건. 신규 저장 {result.inserted_rows:,}건. "
-            f"중복 또는 기존 범위 {result.skipped_rows:,}건."
-        )
-        if isinstance(repository, GoogleSheetsRepository) and repository.last_error:
-            st.warning(repository.last_error)
+    _render_upload_dropzone(repository, owner_id, key_prefix="upload_page")
 
     st.divider()
-    st.subheader("지인 발언 직접 입력")
+    st.markdown('<div class="section-label">지인 발언 직접 입력</div>', unsafe_allow_html=True)
+    sources = _sources(repository, owner_id)
     contact_sources = [source for source in sources if source["source_kind"] == "contact"]
     if not contact_sources:
         st.info("지인 표본을 만든 뒤 직접 입력할 수 있습니다.")
@@ -349,9 +585,10 @@ def render_upload(repository: Any, owner_id: str) -> None:
 
 
 def render_analysis(repository: Any, owner_id: str) -> None:
-    st.title("발언 검토 및 AI 정밀 분석")
-    st.caption(
-        "기본 규칙으로 먼저 분석하고, 확신도가 낮거나 비꼼 의심이 있는 발언만 선택적으로 재분석합니다."
+    _page_header(
+        "REVIEW & REFINE",
+        "발언 검토",
+        "애매한 표현과 비꼼 의심 발언만 골라 AI 재분석 또는 수동 정정합니다.",
     )
     source_id = _source_selector(repository, owner_id, key="analysis_source")
     rows = repository.recent_analyses(
@@ -460,8 +697,11 @@ def render_analysis(repository: Any, owner_id: str) -> None:
 
 
 def render_participants(repository: Any, owner_id: str) -> None:
-    st.title("참여자 심리 변화")
-    st.caption("가명 참여자 기준. 미관측률과 재관측 기준 전환율을 분리합니다.")
+    _page_header(
+        "PARTICIPANT TRACKING",
+        "참여자 심리 변화",
+        "가명 참여자의 재관측률과 양방향 전환율을 기간별로 비교합니다.",
+    )
     source_id = _source_selector(repository, owner_id, key="participant_source")
     today = date.today()
     baseline_start = st.date_input(
@@ -497,7 +737,11 @@ def render_participants(repository: Any, owner_id: str) -> None:
 
 
 def render_data(repository: Any, owner_id: str) -> None:
-    st.title("데이터 관리")
+    _page_header(
+        "BACKUP & RESTORE",
+        "데이터 관리",
+        "원격 저장 상태를 확인하고 JSON·CSV 백업 또는 복구를 실행합니다.",
+    )
     _backend_status(repository)
     overview = repository.overview(owner_id)
     st.write(
@@ -551,7 +795,11 @@ def render_data(repository: Any, owner_id: str) -> None:
 
 
 def render_settings(repository: Any, owner_id: str) -> None:
-    st.title("환경설정 및 개인정보")
+    _page_header(
+        "PRIVACY & SYSTEM",
+        "환경설정",
+        "저장 정책, 연결 상태, AI 사용 여부를 확인합니다.",
+    )
     _backend_status(repository)
     st.write(f"현재 작업자 식별자: {owner_id}")
     st.markdown(
@@ -586,24 +834,40 @@ def render_settings(repository: Any, owner_id: str) -> None:
 
 def main() -> None:
     repository, owner_id = _get_context()
-    st.sidebar.title("Market Psychology Lab")
-    page = st.sidebar.radio(
+    st.sidebar.markdown(
+        """
+        <div class="brand-lockup">
+            <div class="brand-mark">◒</div>
+            <div class="brand-name">Market Psychology Lab</div>
+            <div class="brand-sub">대화 기반 시장심리 분석</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    page_key = st.sidebar.radio(
         "메뉴",
-        [
-            "종합 대시보드",
-            "오픈채팅 분석",
-            "지인 투자심리",
-            "TXT 업로드",
-            "발언 검토",
-            "참여자 추적",
-            "데이터 관리",
-            "환경설정",
-        ],
+        list(PAGE_LABELS),
+        format_func=lambda key: PAGE_LABELS[key],
+        label_visibility="collapsed",
+    )
+    page = PAGE_LABELS[page_key]
+    backend_label = (
+        "Google Sheets 연결됨"
+        if isinstance(repository, GoogleSheetsRepository)
+        else "로컬 캐시 모드"
+    )
+    st.sidebar.markdown(
+        f'<div class="side-note"><b>저장 상태</b><br>{backend_label}<br><span style="color:#a9c1d8">원문은 기본 저장하지 않음</span></div>',
+        unsafe_allow_html=True,
     )
     if page == "종합 대시보드":
         render_dashboard(repository, owner_id)
     elif page == "오픈채팅 분석":
-        st.title("오픈채팅 분석")
+        _page_header(
+            "OPEN CHAT ANALYTICS",
+            "오픈채팅 분석",
+            "롱·숏·일반·종목방을 분리해 대화의 방향성과 온도를 비교합니다.",
+        )
         source_id = _source_selector(
             repository, owner_id, source_kind="open_chat", key="open_source"
         )
@@ -614,8 +878,11 @@ def main() -> None:
             use_container_width=True,
         )
     elif page == "지인 투자심리":
-        st.title("지인 투자심리")
-        st.caption("동의한 투자 관련 발언만 가명으로 분석합니다.")
+        _page_header(
+            "CONTACT SENTIMENT",
+            "지인 투자심리",
+            "동의한 투자 관련 발언만 가명으로 분석하고 사적 대화는 저장하지 않습니다.",
+        )
         source_id = _source_selector(
             repository, owner_id, source_kind="contact", key="contact_analysis_source"
         )
