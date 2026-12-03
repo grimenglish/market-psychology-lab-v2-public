@@ -10,7 +10,7 @@ from typing import Any
 import streamlit as st
 
 from market_psychology.ai import OptionalAIAnalyzer, month_key
-from market_psychology.briefing import infer_kostolany_stage
+from market_psychology.briefing import build_participant_profiles, infer_kostolany_stage
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
 from market_psychology.parser import parse_kakao_bytes
@@ -440,6 +440,27 @@ def _kostolany_egg_svg(stage: dict[str, Any]) -> str:
     """
 
 
+def _participant_profiles(
+    repository: Any,
+    owner_id: str,
+    source_id: str | None,
+    *,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    try:
+        return repository.participant_profiles(owner_id, source_id, limit=limit)
+    except AttributeError:
+        # Streamlit can retain an older cached repository instance for one
+        # deployment cycle. Rebuild the profiles from its existing query API.
+        rows = repository.recent_analyses(
+            owner_id,
+            source_id,
+            limit=250_000,
+            only_ambiguous=False,
+        )
+        return build_participant_profiles(rows, limit=limit)
+
+
 def _render_investor_briefing(
     repository: Any,
     owner_id: str,
@@ -451,7 +472,7 @@ def _render_investor_briefing(
         '<div class="briefing-intro">대화량이 많은 사람 3명을 단순히 나열하지 않고, 상승·하락·혼합 방향성이 가장 대비되는 실제 가명 참여자를 골라 근거 발언과 함께 요약했습니다.</div>',
         unsafe_allow_html=True,
     )
-    profiles = repository.participant_profiles(owner_id, source_id, limit=3)
+    profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
     if not profiles:
         st.info("투자 관련 발언이 있는 참여자가 아직 없습니다. TXT를 업로드하면 이곳에 3인의 관점이 생성됩니다.")
         return

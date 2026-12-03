@@ -7,6 +7,7 @@ the UI.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 
@@ -69,6 +70,142 @@ def _weighted_polarity(metrics: list[dict[str, Any]]) -> float:
         * int(row.get("classified", 0) or 0)
         for row in metrics
     ) / total
+
+
+def build_participant_profiles(
+    rows: list[dict[str, Any]],
+    *,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Build the same contrasting profiles from already-loaded analysis rows.
+
+    This is also the compatibility path for a long-lived Streamlit cache that
+    still holds an older repository object after a code-only deployment.
+    """
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        try:
+            if not int(row.get("is_relevant", 0) or 0) or int(row.get("is_bot", 0) or 0):
+                continue
+        except (TypeError, ValueError):
+            continue
+        author_key = str(row.get("author_key") or row.get("author_alias") or "")
+        if not author_key:
+            continue
+        grouped.setdefault(author_key, []).append(row)
+    if not grouped:
+        return []
+
+    relevant_total = sum(len(items) for items in grouped.values())
+    profiles: list[dict[str, Any]] = []
+    for author_key, author_rows in grouped.items():
+        ordered = sorted(
+            author_rows,
+            key=lambda item: str(item.get("event_at", "")),
+            reverse=True,
+        )
+        stance_counts = Counter(str(row.get("stance", "unknown")) for row in author_rows)
+        position_counts = Counter(
+            str(row.get("position"))
+            for row in author_rows
+            if str(row.get("position")) not in {"unknown", ""}
+        )
+        target_counts = Counter(
+            str(row.get("target"))
+            for row in author_rows
+            if str(row.get("target")) not in {"general", ""}
+        )
+        horizon_counts = Counter(
+            str(row.get("horizon"))
+            for row in author_rows
+            if str(row.get("horizon")) not in {"unknown", ""}
+        )
+        emotion_counts = Counter(
+            str(row.get("emotion"))
+            for row in author_rows
+            if str(row.get("emotion")) not in {"unknown", ""}
+        )
+        evidence = [
+            {
+                "event_at": str(row.get("event_at", "")),
+                "text": str(row.get("text_redacted", "")),
+                "stance": str(row.get("stance", "unknown")),
+                "position": str(row.get("position", "unknown")),
+                "confidence": round(float(row.get("confidence", 0.0) or 0.0), 3),
+                "sarcasm_flag": bool(row.get("sarcasm_flag", 0)),
+                "rationale": str(row.get("rationale", "") or ""),
+            }
+            for row in ordered[:3]
+        ]
+        bullish_count = sum(
+            1
+            for row in author_rows
+            if str(row.get("stance")) in {"bullish", "euphoric"}
+        )
+        bearish_count = sum(
+            1
+            for row in author_rows
+            if str(row.get("stance")) in {"bearish", "skeptical"}
+        )
+        polarity_values = [float(row.get("polarity_score", 0.0) or 0.0) for row in author_rows]
+        confidence_values = [float(row.get("confidence", 0.0) or 0.0) for row in author_rows]
+        profiles.append(
+            {
+                "author_key": author_key,
+                "author_alias": str(ordered[0].get("author_alias", author_key)),
+                "message_count": len(author_rows),
+                "bullish_count": bullish_count,
+                "bearish_count": bearish_count,
+                "mixed_count": sum(
+                    1
+                    for row in author_rows
+                    if str(row.get("stance")) in {"mixed", "neutral", "hope"}
+                ),
+                "directional_count": bullish_count + bearish_count,
+                "direction_score": round(
+                    (bullish_count - bearish_count) / max(1, len(author_rows)), 4
+                ),
+                "avg_polarity": round(sum(polarity_values) / max(1, len(polarity_values)), 4),
+                "avg_confidence": round(sum(confidence_values) / max(1, len(confidence_values)), 4),
+                "active_days": len({str(row.get("event_at", ""))[:10] for row in author_rows}),
+                "last_event_at": str(ordered[0].get("event_at", "")),
+                "stance_counts": dict(stance_counts),
+                "position_counts": dict(position_counts),
+                "target_counts": dict(target_counts),
+                "horizon_counts": dict(horizon_counts),
+                "emotion_counts": dict(emotion_counts),
+                "latest": evidence[0] if evidence else {},
+                "evidence": evidence,
+            }
+        )
+
+    used: set[str] = set()
+
+    def choose(sort_key: Any) -> dict[str, Any] | None:
+        for candidate in sorted(profiles, key=sort_key, reverse=True):
+            if candidate["author_key"] not in used:
+                used.add(candidate["author_key"])
+                return candidate
+        return None
+
+    selected: list[dict[str, Any]] = []
+    if profiles:
+        for sort_key in (
+            lambda item: (item["direction_score"], item["message_count"]),
+            lambda item: (-item["direction_score"], item["message_count"]),
+            lambda item: (-abs(item["direction_score"]), item["message_count"]),
+        ):
+            candidate = choose(sort_key)
+            if candidate:
+                selected.append(candidate)
+    role_keys = ("optimistic_anchor", "cautious_anchor", "balanced_observer")
+    for index, profile in enumerate(selected[: max(1, limit)]):
+        profile["role"] = role_keys[index] if index < len(role_keys) else "observer"
+        profile["sample_share"] = round(
+            profile["message_count"] / max(1, relevant_total), 4
+        )
+    return selected[:limit]
 
 
 def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
