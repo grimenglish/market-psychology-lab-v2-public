@@ -189,6 +189,7 @@ def get_repository(
     credentials_json: str,
     db_path: str,
     pseudonym_secret: str,
+    repository_version: str = "investor-briefing-1",
 ) -> Any:
     credentials: dict[str, Any] | str = (
         json.loads(credentials_json) if credentials_json.startswith("{") else credentials_json
@@ -227,6 +228,7 @@ def _get_context() -> tuple[Any, str]:
         credentials_json,
         db_path,
         pseudonym_secret,
+        repository_version="investor-briefing-1",
     )
     return repository, owner_id
 
