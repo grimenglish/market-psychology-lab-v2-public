@@ -17,6 +17,7 @@ from market_psychology.briefing import (
 )
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
+from market_psychology.market_data import fetch_kospi_investor_flow
 from market_psychology.parser import parse_kakao_bytes
 from market_psychology.storage import SQLiteRepository, sha256_bytes
 
@@ -180,6 +181,12 @@ def _inject_styles() -> None:
         .theory-meter-label { display: flex; justify-content: space-between; color: var(--muted); font-size: .68rem; margin-top: .3rem; }
         .theory-foot { color: var(--muted); font-size: .72rem; margin-top: .65rem; }
         .disclaimer-card { border-radius: 14px; background: #fff8e7; border: 1px solid #f6d58a; color: #75510d; padding: .75rem .9rem; font-size: .78rem; line-height: 1.5; margin-top: .8rem; }
+        .flow-panel, .ai-brief-panel { border: 1px solid var(--line); border-radius: 22px; background: rgba(255,255,255,.9); box-shadow: 0 10px 26px rgba(16,42,67,.05); padding: 1rem 1.1rem; margin: .6rem 0 1.2rem; }
+        .flow-source { color: var(--muted); font-size: .78rem; line-height: 1.45; }
+        .flow-source a { color: var(--blue); }
+        .flow-latest { color: var(--ink); font-size: .92rem; font-weight: 800; }
+        .ai-note { color: var(--muted); font-size: .8rem; line-height: 1.5; }
+        .ai-output { border-left: 4px solid var(--blue); background: #f7faff; border-radius: 14px; padding: .9rem 1rem; margin-top: .8rem; }
         .stButton > button, .stDownloadButton > button { border-radius: 12px; font-weight: 750; min-height: 2.65rem; }
         .stButton > button[kind="primary"] { background: var(--blue); border-color: var(--blue); }
         div[data-testid="stExpander"] { border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.7); }
@@ -518,16 +525,21 @@ def _participant_profiles(
 ) -> list[dict[str, Any]]:
     try:
         return repository.participant_profiles(owner_id, source_id, limit=limit)
-    except AttributeError:
-        # Streamlit can retain an older cached repository instance for one
-        # deployment cycle. Rebuild the profiles from its existing query API.
-        rows = repository.recent_analyses(
-            owner_id,
-            source_id,
-            limit=250_000,
-            only_ambiguous=False,
-        )
-        return build_participant_profiles(rows, limit=limit)
+    except Exception:
+        # A cached repository or an older Google Sheets row can survive one
+        # Streamlit deployment cycle. Rebuild from the public query shape so a
+        # single partial detail row cannot replace the whole dashboard with a
+        # traceback.
+        try:
+            rows = repository.recent_analyses(
+                owner_id,
+                source_id,
+                limit=250_000,
+                only_ambiguous=False,
+            )
+            return build_participant_profiles(rows, limit=limit)
+        except Exception:
+            return []
 
 
 def _intersection_svg(state: dict[str, Any]) -> str:
@@ -673,7 +685,7 @@ def _render_investor_briefing(
     owner_id: str,
     source_id: str | None,
     metrics: list[dict[str, Any]],
-) -> None:
+) -> list[dict[str, Any]]:
     stage = infer_kostolany_stage(metrics)
     _render_theory_briefing(stage, metrics)
     st.markdown('<div class="section-label">대화 속 대표 참여자 3명</div>', unsafe_allow_html=True)
@@ -717,6 +729,252 @@ def _render_investor_briefing(
         '<div class="disclaimer-card">이 위치와 철학 카드는 TXT의 투자 관련 발언 비중·최근 방향성 변화·도취/회의 단서를 합친 설명 가능한 심리 추정입니다. 실제 가격·거래량을 넣은 시장 국면 판정이나 매매 신호가 아닙니다.</div>',
         unsafe_allow_html=True,
     )
+    return profiles
+
+
+def _render_kospi_flow() -> dict[str, Any] | None:
+    """Render an explicit, user-triggered current-to-date KOSPI flow fetch."""
+
+    st.markdown('<div class="section-label">현재까지 코스피 수급</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="flow-panel"><div class="flow-source">사용자가 버튼을 눌렀을 때만 공개 읽기 전용 수급표를 가져옵니다. 최신 거래일은 장중 잠정치일 수 있으며, 선물·옵션·NXT는 포함하지 않습니다.</div></div>',
+        unsafe_allow_html=True,
+    )
+    if st.button(
+        "현재까지·당일 코스피 수급 긁어오기",
+        key="fetch_kospi_flow",
+        type="primary",
+        use_container_width=True,
+    ):
+        with st.spinner("최신 코스피 투자자별 수급을 가져오는 중입니다..."):
+            try:
+                st.session_state["kospi_flow"] = fetch_kospi_investor_flow(limit=30)
+                st.session_state.pop("kospi_flow_error", None)
+            except Exception:
+                st.session_state["kospi_flow"] = None
+                st.session_state["kospi_flow_error"] = (
+                    "공개 수급 원본을 읽지 못했습니다. 잠시 후 다시 시도하거나 원본 페이지에서 확인해 주세요."
+                )
+    flow = st.session_state.get("kospi_flow")
+    if not flow:
+        if st.session_state.get("kospi_flow_error"):
+            st.error(st.session_state["kospi_flow_error"])
+        else:
+            st.info("버튼을 누르면 최신 거래일과 최근 30거래일의 외국인·기관·개인 수급을 표시합니다.")
+        return None
+
+    rows = list(flow.get("rows", []))
+    latest = rows[-1] if rows else {}
+    st.markdown(
+        f'<div class="flow-panel"><div class="flow-latest">최신 거래일 {html.escape(str(latest.get("date", "미관측")))} · 단위: 조원 순매수</div><div class="flow-source">{html.escape(str(flow.get("source", "공개 데이터")))} · <a href="{html.escape(str(flow.get("source_url", "")))}" target="_blank">원본 열기</a><br>가져온 시각(UTC) {html.escape(str(flow.get("fetched_at_utc", "")))} · 당일 값은 잠정치일 수 있습니다.</div></div>',
+        unsafe_allow_html=True,
+    )
+    latest_columns = st.columns(4)
+    latest_labels = (
+        ("외국인", "foreign"),
+        ("기관", "institutions"),
+        ("개인", "individuals"),
+        ("연기금", "pension"),
+    )
+    for column, (label, key) in zip(latest_columns, latest_labels):
+        column.metric(label, f"{float(latest.get(key, 0.0)):+.3f}조")
+    try:
+        import pandas as pd
+
+        frame = pd.DataFrame(rows).set_index("date")
+        chart_columns = [key for _, key in latest_labels if key in frame.columns]
+        st.line_chart(frame[chart_columns], height=280)
+        with st.expander("최근 수급 원자료 보기"):
+            st.dataframe(frame.iloc[::-1], use_container_width=True)
+    except ImportError:
+        st.dataframe(rows, use_container_width=True)
+    return flow
+
+
+def _conversation_samples(
+    repository: Any,
+    owner_id: str,
+    source_id: str | None,
+) -> list[dict[str, Any]]:
+    try:
+        rows = repository.recent_analyses(
+            owner_id,
+            source_id,
+            limit=5000,
+            only_ambiguous=False,
+        )
+    except Exception:
+        return []
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if not int(row.get("is_relevant", 0) or 0):
+            continue
+        stance = str(row.get("stance", "unknown"))
+        bucket = buckets.setdefault(stance, [])
+        if len(bucket) < 10:
+            bucket.append(
+                {
+                    "date": str(row.get("event_at", ""))[:10],
+                    "stance": stance,
+                    "forecast": str(row.get("forecast", "unknown")),
+                    "position": str(row.get("position", "unknown")),
+                    "emotion": str(row.get("emotion", "unknown")),
+                    "target": str(row.get("target", "general")),
+                    "horizon": str(row.get("horizon", "unknown")),
+                    "confidence": round(float(row.get("confidence", 0) or 0), 3),
+                    "sarcasm_flag": bool(row.get("sarcasm_flag", 0)),
+                    "text": str(row.get("text_redacted", ""))[:260],
+                }
+            )
+    samples: list[dict[str, Any]] = []
+    for stance in ("bullish", "euphoric", "bearish", "skeptical", "mixed", "neutral", "hope"):
+        samples.extend(buckets.get(stance, []))
+    return samples[:60]
+
+
+def _chatgpt_payload(
+    overview: dict[str, Any],
+    metrics: list[dict[str, Any]],
+    profiles: list[dict[str, Any]],
+    flow: dict[str, Any] | None,
+    samples: list[dict[str, Any]],
+) -> dict[str, Any]:
+    profile_payload = []
+    for profile in profiles:
+        profile_payload.append(
+            {
+                "alias": str(profile.get("author_alias", "가명 참여자")),
+                "role": str(profile.get("role", "observer")),
+                "message_count": int(profile.get("message_count", 0) or 0),
+                "direction_score": float(profile.get("direction_score", 0) or 0),
+                "avg_confidence": float(profile.get("avg_confidence", 0) or 0),
+                "stance_counts": profile.get("stance_counts", {}),
+                "position_counts": profile.get("position_counts", {}),
+                "emotion_counts": profile.get("emotion_counts", {}),
+                "evidence": [
+                    {
+                        "date": str(item.get("event_at", ""))[:10],
+                        "stance": str(item.get("stance", "unknown")),
+                        "text": str(item.get("text", ""))[:260],
+                    }
+                    for item in (profile.get("evidence", []) or [])[:3]
+                ],
+            }
+        )
+    flow_payload = None
+    if flow:
+        flow_payload = {
+            "source": flow.get("source"),
+            "unit": flow.get("unit"),
+            "latest": (flow.get("rows") or [])[-1:],
+            "rows": (flow.get("rows") or [])[-20:],
+            "provisional": bool(flow.get("provisional", True)),
+        }
+    return {
+        "scope": "선택한 표본의 전체 대화 집계",
+        "overview": overview,
+        "daily_metrics": metrics,
+        "three_perspectives": profile_payload,
+        "redacted_representative_samples": samples,
+        "kospi_flow": flow_payload,
+    }
+
+
+def _rules_conversation_brief(
+    overview: dict[str, Any],
+    metrics: list[dict[str, Any]],
+    profiles: list[dict[str, Any]],
+    flow: dict[str, Any] | None,
+) -> str:
+    stage = infer_kostolany_stage(metrics)
+    state = infer_intersection_state(stage)
+    stance_totals: dict[str, int] = {}
+    for row in metrics:
+        for stance in ("bearish", "skeptical", "neutral", "bullish", "euphoric", "mixed", "hope"):
+            stance_totals[stance] = stance_totals.get(stance, 0) + int(row.get(stance, 0) or 0)
+    labels = {"bullish": "상승", "euphoric": "도취", "bearish": "하락", "skeptical": "회의", "mixed": "혼합", "neutral": "중립", "hope": "희망"}
+    top_stances = sorted(stance_totals.items(), key=lambda item: item[1], reverse=True)[:3]
+    lines = [
+        "### 규칙엔진 전체 대화 요약",
+        f"전체 {int(overview.get('messages', 0)):,}건 중 투자 관련 표본은 {int(overview.get('relevant', 0)):,}건이며, 현재 통합 코드는 **{state['code']} · {state['label']}**입니다.",
+        f"가장 많이 관측된 흐름은 {', '.join(f'{labels.get(key, key)} {value:,}건' for key, value in top_stances if value)}입니다.",
+        f"세 관점은 코스톨라니 **{stage['name']}**, 템플턴 **{state['templeton_stage']}**, 하워드 막스 **{state['marks_stage']}**로 읽힙니다. 이는 채팅 표본을 설명하기 위한 보조 프레임이며 가격 예측이나 매매 신호가 아닙니다.",
+    ]
+    if profiles:
+        lines.append("대표 관점은 " + " / ".join(
+            f"{str(profile.get('author_alias', '가명'))}({str(profile.get('role', 'observer'))}, {int(profile.get('message_count', 0) or 0):,}건)"
+            for profile in profiles
+        ) + "입니다.")
+    if flow and flow.get("rows"):
+        latest = flow["rows"][-1]
+        lines.append(
+            f"최신 코스피 수급({latest.get('date')})은 외국인 {float(latest.get('foreign', 0)):+.3f}조, 기관 {float(latest.get('institutions', 0)):+.3f}조, 개인 {float(latest.get('individuals', 0)):+.3f}조 순매수입니다. 장중 값은 잠정치일 수 있습니다."
+        )
+    else:
+        lines.append("코스피 수급은 아직 가져오지 않았으므로 대화 심리와의 일치 여부는 판단하지 않았습니다.")
+    lines.append("확인할 핵심은 방향성 발언이 실제 수급과 며칠 연속 일치하는지, 그리고 비꼼·혼합 발언을 제외해도 같은 결론이 유지되는지입니다.")
+    return "\n\n".join(lines)
+
+
+def _render_chatgpt_briefing(
+    repository: Any,
+    owner_id: str,
+    source_id: str | None,
+    overview: dict[str, Any],
+    metrics: list[dict[str, Any]],
+    profiles: list[dict[str, Any]],
+    flow: dict[str, Any] | None,
+) -> None:
+    st.markdown('<div class="section-label">전체 대화 분석 글 · ChatGPT</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="ai-brief-panel"><div class="ai-note">전체 대화의 숫자 집계는 로컬 규칙엔진으로 먼저 계산합니다. ChatGPT에는 원문 대신 가명화된 집계·대표 표본·선택한 공개 수급만 전송합니다. 원문 저장 여부와 별개로 외부 전송 동의가 필요합니다.</div></div>',
+        unsafe_allow_html=True,
+    )
+    with st.expander("규칙엔진 전체 대화 요약", expanded=True):
+        st.markdown(_rules_conversation_brief(overview, metrics, profiles, flow))
+    consent = st.checkbox(
+        "가명화된 집계와 대표 표본을 ChatGPT에 전송해 분석 글을 작성하는 데 동의합니다.",
+        key="chatgpt_summary_consent",
+    )
+    monthly_limit = int(_secret("AI_MONTHLY_LIMIT", 100) or 100)
+    usage = repository.get_ai_usage(owner_id, month_key())
+    st.caption(f"이번 달 ChatGPT 요약 사용량 {int(usage.get('calls', 0) or 0)} / {monthly_limit}회")
+    if st.button(
+        "ChatGPT로 전체 대화 분석 글 작성",
+        key="generate_chatgpt_summary",
+        type="primary",
+        use_container_width=True,
+    ):
+        if not consent:
+            st.warning("먼저 외부 전송 동의를 선택해 주세요.")
+        elif int(usage.get("calls", 0) or 0) >= monthly_limit:
+            st.error("이번 달 AI 호출 상한에 도달했습니다.")
+        else:
+            analyzer = OptionalAIAnalyzer(
+                str(_secret("OPENAI_API_KEY", "") or ""),
+                model=str(_secret("OPENAI_MODEL", "gpt-4o-mini")),
+                monthly_limit=monthly_limit,
+            )
+            if not analyzer.available:
+                st.warning("OPENAI_API_KEY가 공개앱 Secrets에 없어 ChatGPT 분석을 실행할 수 없습니다. 규칙엔진 요약은 계속 사용할 수 있습니다.")
+            else:
+                payload = _chatgpt_payload(
+                    overview,
+                    metrics,
+                    profiles,
+                    flow,
+                    _conversation_samples(repository, owner_id, source_id),
+                )
+                try:
+                    with st.spinner("전체 대화 집계와 대표 표본을 ChatGPT가 읽는 중입니다..."):
+                        text = analyzer.summarize_conversation(payload)
+                    repository.increment_ai_usage(owner_id, month_key())
+                    st.session_state["chatgpt_summary"] = text
+                except Exception:
+                    st.error("ChatGPT 분석에 실패했습니다. API 키·모델 설정과 호출 상한을 확인해 주세요.")
+    if st.session_state.get("chatgpt_summary"):
+        st.markdown("### ChatGPT 생성 글")
+        st.markdown(st.session_state["chatgpt_summary"])
 
 
 def _page_header(eyebrow: str, title: str, subtitle: str) -> None:
@@ -912,7 +1170,17 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
             column.metric(label, value)
 
     metrics = repository.daily_metrics(owner_id, source_id)
-    _render_investor_briefing(repository, owner_id, source_id, metrics)
+    profiles = _render_investor_briefing(repository, owner_id, source_id, metrics)
+    flow = _render_kospi_flow()
+    _render_chatgpt_briefing(
+        repository,
+        owner_id,
+        source_id,
+        overview,
+        metrics,
+        profiles,
+        flow,
+    )
     if not metrics:
         st.info("아직 분석 데이터가 없습니다. TXT 파일을 업로드해 주세요.")
         return

@@ -28,6 +28,29 @@ polarity_score는 -1에서 1 사이 숫자입니다.
 """.strip()
 
 
+CONVERSATION_SUMMARY_SYSTEM_PROMPT = """
+당신은 한국어 투자 대화의 전체 흐름을 설명하는 시장심리 분석 보조자입니다.
+입력에는 한 표본의 전체 집계, 날짜별 분포, 익명화된 대표 참여자, 일부 가명화 표본 발언,
+선택적으로 공개 코스피 수급 집계가 들어옵니다.
+
+반드시 지켜야 할 규칙:
+- 입력에 없는 사실, 종목 전망, 가격 예측, 매매 지시를 만들지 마세요.
+- 개인의 자산, 성격, 능력, 신원은 추론하지 마세요.
+- 코스톨라니·템플턴·하워드 막스 해석은 설명용 프레임으로만 표현하고 공식 시장 분류처럼 말하지 마세요.
+- 비꼼·반어와 감정은 확정하지 말고 데이터의 의심 신호와 한계를 함께 적으세요.
+- 표본 편향, 미관측, 규칙 분류의 확실성, 당일 수급의 잠정성을 명시하세요.
+- 결과는 한국어 Markdown으로 작성하세요.
+
+다음 구조로 간결하지만 충분히 구체적인 글을 작성하세요:
+1. 한 줄 결론
+2. 전체 대화에서 반복된 흐름
+3. 상승·하락·관망 3개 관점 비교
+4. 세 투자철학의 교집합과 현재 코드
+5. 코스피 수급과 대화 심리의 일치/불일치
+6. 확인해야 할 반대 증거와 데이터 한계
+""".strip()
+
+
 class OptionalAIAnalyzer:
     """Lazy OpenAI-compatible analyzer used only for selected ambiguous rows."""
 
@@ -119,6 +142,33 @@ class OptionalAIAnalyzer:
         }:
             result.stance = "unknown"
         return result
+
+    def summarize_conversation(self, payload: dict[str, Any]) -> str:
+        """Write a narrative from full-sample aggregates and redacted samples."""
+
+        if not self.available:
+            raise RuntimeError(self.error or "AI API 키가 설정되지 않았습니다.")
+        packed = json.dumps(payload, ensure_ascii=False, default=str)
+        response = self.client.chat.completions.create(
+            model=self.model,
+            temperature=0.2,
+            max_tokens=1800,
+            messages=[
+                {"role": "system", "content": CONVERSATION_SUMMARY_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        "아래는 전체 표본을 규칙 엔진으로 집계한 자료와 가명화된 대표 표본입니다.\n"
+                        "집계 수치는 전체를 기준으로 설명하고, 발언 인용은 대표 표본임을 구분하세요.\n"
+                        f"{packed[:60000]}"
+                    ),
+                },
+            ],
+        )
+        content = response.choices[0].message.content or ""
+        if not content.strip():
+            raise RuntimeError("ChatGPT가 분석 글을 반환하지 않았습니다.")
+        return content.strip()
 
 
 def month_key() -> str:

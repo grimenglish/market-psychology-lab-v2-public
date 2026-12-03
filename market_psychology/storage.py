@@ -563,7 +563,9 @@ class SQLiteRepository:
         profiles: list[dict[str, Any]] = []
         for summary in summary_rows:
             author_key = str(summary["author_key"])
-            detail_rows = self.connection.execute(
+            detail_rows = [
+                self._row_dict(row)
+                for row in self.connection.execute(
                 f"""
                 SELECT m.event_at, m.text_redacted,
                        a.forecast, a.position, a.emotion, a.target, a.horizon,
@@ -576,37 +578,41 @@ class SQLiteRepository:
                 LIMIT 120
                 """,
                 args + [author_key],
-            ).fetchall()
-            stance_counts = Counter(str(row["stance"]) for row in detail_rows)
+                ).fetchall()
+            ]
+            # Google Sheets restores can contain older/partial rows.  Convert
+            # them to dictionaries and use defaults so one malformed detail
+            # row cannot take down the entire dashboard.
+            stance_counts = Counter(str(row.get("stance", "unknown")) for row in detail_rows)
             position_counts = Counter(
-                str(row["position"])
+                str(row.get("position", "unknown"))
                 for row in detail_rows
-                if str(row["position"]) not in {"unknown", ""}
+                if str(row.get("position", "unknown")) not in {"unknown", ""}
             )
             target_counts = Counter(
-                str(row["target"])
+                str(row.get("target", "general"))
                 for row in detail_rows
-                if str(row["target"]) not in {"general", ""}
+                if str(row.get("target", "general")) not in {"general", ""}
             )
             horizon_counts = Counter(
-                str(row["horizon"])
+                str(row.get("horizon", "unknown"))
                 for row in detail_rows
-                if str(row["horizon"]) not in {"unknown", ""}
+                if str(row.get("horizon", "unknown")) not in {"unknown", ""}
             )
             emotion_counts = Counter(
-                str(row["emotion"])
+                str(row.get("emotion", "unknown"))
                 for row in detail_rows
-                if str(row["emotion"]) not in {"unknown", ""}
+                if str(row.get("emotion", "unknown")) not in {"unknown", ""}
             )
             evidence = [
                 {
-                    "event_at": str(row["event_at"]),
-                    "text": str(row["text_redacted"]),
-                    "stance": str(row["stance"]),
-                    "position": str(row["position"]),
-                    "confidence": round(float(row["confidence"] or 0), 3),
-                    "sarcasm_flag": bool(row["sarcasm_flag"]),
-                    "rationale": str(row["rationale"] or ""),
+                    "event_at": str(row.get("event_at", "")),
+                    "text": str(row.get("text_redacted", "")),
+                    "stance": str(row.get("stance", "unknown")),
+                    "position": str(row.get("position", "unknown")),
+                    "confidence": round(float(row.get("confidence", 0) or 0), 3),
+                    "sarcasm_flag": bool(row.get("sarcasm_flag", 0)),
+                    "rationale": str(row.get("rationale", "") or ""),
                 }
                 for row in detail_rows[:3]
             ]
