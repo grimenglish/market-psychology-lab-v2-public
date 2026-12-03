@@ -84,7 +84,7 @@ def select_contrasting_profiles(
         return []
     needed = min(limit, len(profiles))
     pool: list[dict[str, Any]] | None = None
-    for minimum in (5, 3, 1):
+    for minimum in (5, 3):
         candidate_pool = [
             profile
             for profile in profiles
@@ -98,7 +98,7 @@ def select_contrasting_profiles(
             profiles,
             key=lambda item: int(item.get("message_count", 0) or 0),
             reverse=True,
-        )
+        )[:needed]
 
     used: set[str] = set()
 
