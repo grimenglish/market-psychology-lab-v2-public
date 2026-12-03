@@ -145,6 +145,7 @@ def _inject_styles() -> None:
         .egg-stat span { display: block; color: var(--muted); font-size: .68rem; }
         .egg-stat strong { display: block; color: var(--ink); font-size: .9rem; margin-top: .12rem; }
         .state-panel { border: 1px solid #c9ddf5; border-radius: 26px; background: linear-gradient(135deg, #f5f9ff 0%, #ffffff 58%, #f0fbf8 100%); box-shadow: 0 16px 34px rgba(16,42,67,.08); padding: 1.2rem 1.25rem; margin: .25rem 0 1.1rem; }
+        .state-copy { border: 1px solid #c9ddf5; border-radius: 22px; background: linear-gradient(145deg, #f5f9ff, #ffffff); box-shadow: 0 12px 28px rgba(16,42,67,.06); padding: 1.1rem 1.15rem; min-height: 240px; }
         .state-kicker { color: var(--blue); font-size: .75rem; font-weight: 850; letter-spacing: .08em; }
         .state-layout { display: grid; grid-template-columns: minmax(190px, .75fr) minmax(280px, 1.25fr); gap: 1.1rem; align-items: center; }
         .state-code { color: var(--ink); font-size: clamp(3rem, 7vw, 5rem); font-weight: 900; line-height: .95; letter-spacing: -.06em; margin: .25rem 0 .35rem; }
@@ -155,6 +156,7 @@ def _inject_styles() -> None:
         .state-pill strong { color: var(--ink); margin-left: .25rem; }
         .intersection-card { border: 1px solid #dce8f4; border-radius: 21px; background: rgba(255,255,255,.82); padding: .55rem .7rem .7rem; }
         .intersection-card svg { display: block; width: 100%; height: auto; }
+        .intersection-svg { display: block; width: 100%; height: auto; border: 1px solid #dce8f4; border-radius: 21px; background: rgba(255,255,255,.82); padding: .55rem; box-sizing: border-box; }
         .intersection-label { fill: #3b516a; font-size: 14px; font-weight: 850; }
         .intersection-code { fill: #102a43; font-size: 27px; font-weight: 900; }
         .intersection-note { fill: #6b7a90; font-size: 11px; font-weight: 750; }
@@ -536,7 +538,7 @@ def _intersection_svg(state: dict[str, Any]) -> str:
     templeton = html.escape(str(axes.get("templeton", "T · 미관측")))
     marks = html.escape(str(axes.get("marks", "H · 미관측")))
     return f"""
-    <svg viewBox="0 0 520 310" role="img" aria-label="세 투자철학 교집합 {code} {label}">
+    <svg class="intersection-svg" viewBox="0 0 520 310" role="img" aria-label="세 투자철학 교집합 {code} {label}">
       <circle cx="205" cy="108" r="91" fill="#5b8def" fill-opacity=".25" stroke="#5b8def" stroke-opacity=".45" stroke-width="2"/>
       <circle cx="315" cy="108" r="91" fill="#f58a45" fill-opacity=".25" stroke="#f58a45" stroke-opacity=".45" stroke-width="2"/>
       <circle cx="260" cy="164" r="91" fill="#26b7a2" fill-opacity=".25" stroke="#26b7a2" stroke-opacity=".45" stroke-width="2"/>
@@ -587,11 +589,11 @@ def _render_theory_briefing(
     egg_progress = round((int(stage.get("index", 1) or 1) / 5) * 100)
 
     st.markdown('<div class="section-label">현재 시장심리 한눈에</div>', unsafe_allow_html=True)
-    st.markdown(
-        f"""
-        <div class="state-panel">
-          <div class="state-layout">
-            <div>
+    state_copy, intersection = st.columns([0.78, 1.22])
+    with state_copy:
+        st.markdown(
+            f"""
+            <div class="state-copy">
               <div class="state-kicker">현재 통합 국면 · 서비스 자체 요약 코드</div>
               <div class="state-code">{html.escape(str(state['code']))}</div>
               <div class="state-title">{html.escape(str(state['label']))}</div>
@@ -602,14 +604,11 @@ def _render_theory_briefing(
                 <span class="state-pill">진자 <strong>{float(state['pendulum']):+.1f}</strong></span>
               </div>
             </div>
-            <div class="intersection-card">
-              {_intersection_svg(state)}
-            </div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            """,
+            unsafe_allow_html=True,
+        )
+    with intersection:
+        st.markdown(_intersection_svg(state), unsafe_allow_html=True)
     st.markdown('<div class="section-label">3개 투자철학 상세 읽기</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="briefing-intro">위의 큰 코드는 세 관점의 교집합을 먼저 요약한 것입니다. 아래 카드에서 각 이론이 왜 그렇게 읽었는지와 확인할 질문을 확인하세요.</div>',
