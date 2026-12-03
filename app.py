@@ -531,8 +531,12 @@ def _participant_profiles(
 def _intersection_svg(state: dict[str, Any]) -> str:
     code = html.escape(str(state.get("code", "M0")))
     label = html.escape(str(state.get("label", "혼합·관망")))
+    axes = state.get("axes", {})
+    kostolany = html.escape(str(axes.get("kostolany", "K · 미관측")))
+    templeton = html.escape(str(axes.get("templeton", "T · 미관측")))
+    marks = html.escape(str(axes.get("marks", "H · 미관측")))
     return f"""
-    <svg viewBox="0 0 520 255" role="img" aria-label="세 투자철학 교집합 {code} {label}">
+    <svg viewBox="0 0 520 310" role="img" aria-label="세 투자철학 교집합 {code} {label}">
       <circle cx="205" cy="108" r="91" fill="#5b8def" fill-opacity=".25" stroke="#5b8def" stroke-opacity=".45" stroke-width="2"/>
       <circle cx="315" cy="108" r="91" fill="#f58a45" fill-opacity=".25" stroke="#f58a45" stroke-opacity=".45" stroke-width="2"/>
       <circle cx="260" cy="164" r="91" fill="#26b7a2" fill-opacity=".25" stroke="#26b7a2" stroke-opacity=".45" stroke-width="2"/>
@@ -542,6 +546,12 @@ def _intersection_svg(state: dict[str, Any]) -> str:
       <circle cx="260" cy="132" r="42" fill="#ffffff" fill-opacity=".94" stroke="#ffffff" stroke-width="4"/>
       <text x="260" y="129" text-anchor="middle" class="intersection-code">{code}</text>
       <text x="260" y="148" text-anchor="middle" class="intersection-note">공통 신호</text>
+      <rect x="12" y="265" width="156" height="34" rx="10" fill="#f7faff" stroke="#e0eaf5"/>
+      <rect x="182" y="265" width="156" height="34" rx="10" fill="#fffaf5" stroke="#f4e1d0"/>
+      <rect x="352" y="265" width="156" height="34" rx="10" fill="#f2fcfa" stroke="#d2eee8"/>
+      <text x="90" y="286" text-anchor="middle" class="intersection-note">{kostolany}</text>
+      <text x="260" y="286" text-anchor="middle" class="intersection-note">{templeton}</text>
+      <text x="430" y="286" text-anchor="middle" class="intersection-note">{marks}</text>
     </svg>
     """
 
@@ -576,7 +586,6 @@ def _render_theory_briefing(
     marks_progress = max(8, min(92, 50 + pendulum / 2))
     egg_progress = round((int(stage.get("index", 1) or 1) / 5) * 100)
 
-    axes = state["axes"]
     st.markdown('<div class="section-label">현재 시장심리 한눈에</div>', unsafe_allow_html=True)
     st.markdown(
         f"""
@@ -595,11 +604,6 @@ def _render_theory_briefing(
             </div>
             <div class="intersection-card">
               {_intersection_svg(state)}
-              <div class="axis-row">
-                <div class="axis-pill"><strong>K · 코스톨라니</strong>{html.escape(str(axes['kostolany']))}</div>
-                <div class="axis-pill"><strong>T · 템플턴</strong>{html.escape(str(axes['templeton']))}</div>
-                <div class="axis-pill"><strong>H · 하워드 막스</strong>{html.escape(str(axes['marks']))}</div>
-              </div>
             </div>
           </div>
         </div>
