@@ -1,7 +1,7 @@
 시장심리 웹서비스 V2 개발 인수인계
 
 작성일: 2026-12-03
-버전: 2.0.0 핵심 골격 / 최종 검증 완료·배포 대기
+버전: 2.0.0 핵심 골격 / 공개 배포 완료
 
 1. 이번 단계 결과
 
@@ -27,6 +27,8 @@
 - Google Sheets API를 활성화하고 서비스 계정을 시트 편집자로 공유했다. 서비스 계정으로 실제 시트 메타데이터와 7개 탭 접근을 확인했다.
 - 최종 검증에서 pytest 8개 통과, Streamlit 실제 기동 HTTP 200, Python compileall 및 git diff --check 통과, 작업 트리 깨끗함을 확인했다.
 - 배포 전 원격 시트의 7개 탭을 다시 읽었고 모두 헤더만 있어 데이터 행은 0건이다.
+- 유료 플랜 없이 공개 배포하기 위해 원본 비공개 저장소는 유지하고, 인수인계 문서·키·원본 대화·로컬 DB를 제외한 공개 미러 저장소를 별도로 만들었다.
+- 공개 미러 저장소의 Streamlit 첫 빌드와 실제 대시보드 화면을 확인했다. 데이터가 없어 모든 지표가 0인 정상 초기 상태다.
 
 2. 실행 방법
 
@@ -47,9 +49,10 @@ streamlit run app.py
 4. 원격 배포 상태
 
 - GitHub: 완료. 저장소는 비공개이며 원본 카카오톡 TXT와 로컬 DB는 업로드하지 않았다.
-- Streamlit Community Cloud: 무료 워크스페이스에서 새 비공개 앱의 Deploy 버튼이 비활성화되어 완료하지 못했다. 화면에 "You can only have one private app per workspace on Community Cloud"가 표시됐다. 기존 앱을 덮어쓰거나 공개 전환하지 않았다.
-- 현재 Streamlit 배포 화면은 저장된 Secrets와 app.py를 인식하지만 Deploy 버튼이 비활성화되어 있다. 기존 앱 목록의 Sharing 설정을 확인한 결과 기존 앱은 공개 상태였고, 전환할 기존 비공개 앱은 확인되지 않았다.
-- 원본 GitHub 저장소 비공개 요구사항을 유지하기 위해 저장소 공개 전환, 기존 앱 삭제/덮어쓰기, 유료 플랜 전환은 수행하지 않았다. 새 공개 앱을 만들려면 Streamlit의 공개 전환 경로 또는 GitHub 저장소 공개 여부에 대한 별도 선택이 필요하다.
+- Streamlit Community Cloud: 무료 워크스페이스에서 공개 배포 완료. 앱 URL은 https://market-psychology-lab-v2-public.streamlit.app/ 이다.
+- 원본 GitHub 저장소 grimenglish/market-psychology-lab-v2는 비공개로 유지했다. 공개 배포용 grimenglish/market-psychology-lab-v2-public 미러를 만들고 app.py, market_psychology, requirements 및 실행에 필요한 문서·테스트만 올렸다.
+- 공개 미러에는 인수인계 문서, Google Sheets ID, 서비스 계정 이메일, 키, 원본 카카오톡 TXT, 로컬 DB를 올리지 않았다. Streamlit 공개앱 Secrets에는 Google Sheets 연결값을 저장했다.
+- 공개앱 첫 빌드 후 Chrome에서 시장심리 대시보드와 메뉴를 확인했다. 현재 원격 시트가 헤더만 있어 메시지·참여자·비꼼 의심 지표는 모두 0이다.
 - Google Sheets: 문서 생성·레이아웃·서비스 계정 공유·API 활성화 완료. 문서 ID는 1wVsSDCJvrtHXZsS3MRGfnShKXx1qk3RQxC2SsrEGDls이며 일반 액세스는 제한됨이다.
 - Google Sheets 원격 연결: 서비스 계정 인증으로 7개 탭 접근을 확인했고, Streamlit Secrets 저장도 완료했다. 서비스 계정 JSON 키는 GitHub에 올리지 않았다.
 - 키 관리: 현재 생성된 키 중 운영에 사용할 키만 남기고, 사용하지 않는 키는 별도 확인 후 Google Cloud에서 폐기한다.
