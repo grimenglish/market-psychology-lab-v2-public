@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .analysis import analyze_message
+from .briefing import select_contrasting_profiles
 from .models import AnalysisResult, ParsedMessage
 from .privacy import (
     message_content_key,
@@ -638,40 +639,11 @@ class SQLiteRepository:
                 }
             )
 
-        used: set[str] = set()
-
-        def choose(sort_key: Any) -> dict[str, Any] | None:
-            for candidate in sorted(profiles, key=sort_key, reverse=True):
-                if candidate["author_key"] not in used:
-                    used.add(candidate["author_key"])
-                    return candidate
-            return None
-
-        selected: list[dict[str, Any]] = []
-        if profiles:
-            first = choose(
-                lambda item: (item["direction_score"], item["message_count"])
-            )
-            if first:
-                selected.append(first)
-            second = choose(
-                lambda item: (-item["direction_score"], item["message_count"])
-            )
-            if second:
-                selected.append(second)
-            third = choose(
-                lambda item: (-abs(item["direction_score"]), item["message_count"])
-            )
-            if third:
-                selected.append(third)
-
-        role_keys = ("optimistic_anchor", "cautious_anchor", "balanced_observer")
-        for index, profile in enumerate(selected[: max(1, limit)]):
-            profile["role"] = role_keys[index] if index < len(role_keys) else "observer"
-            profile["sample_share"] = round(
-                profile["message_count"] / max(1, relevant_total), 4
-            )
-        return selected[:limit]
+        return select_contrasting_profiles(
+            profiles,
+            limit=limit,
+            relevant_total=relevant_total,
+        )
 
     def recent_analyses(
         self,

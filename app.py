@@ -359,12 +359,13 @@ def _investor_profile_html(profile: dict[str, Any]) -> str:
     message_count = int(profile.get("message_count", 0) or 0)
     confidence = _fmt_pct(float(profile.get("avg_confidence", 0.0) or 0.0))
     sample_share = _fmt_pct(float(profile.get("sample_share", 0.0) or 0.0))
+    sample_quality = str(profile.get("sample_quality", "참고용 표본"))
     alias = html.escape(str(profile.get("author_alias", "가명 참여자")))
     return f"""
     <article class="investor-card {role_class}">
       <div class="card-top">
         <span class="chip">{html.escape(role_labels.get(role, "참여자 관점"))}</span>
-        <span class="sample">{message_count:,}건 · 표본 {sample_share}</span>
+        <span class="sample">{message_count:,}건 · {html.escape(sample_quality)} · 표본 {sample_share}</span>
       </div>
       <h4>{alias} · {html.escape(type_label)}</h4>
       <div class="headline">{html.escape(headline)} 최근 발언 태도는 <b>{html.escape(stance_label)}</b>입니다.</div>

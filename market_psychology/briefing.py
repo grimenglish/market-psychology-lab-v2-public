@@ -72,6 +72,69 @@ def _weighted_polarity(metrics: list[dict[str, Any]]) -> float:
     ) / total
 
 
+def select_contrasting_profiles(
+    profiles: list[dict[str, Any]],
+    *,
+    limit: int = 3,
+    relevant_total: int | None = None,
+) -> list[dict[str, Any]]:
+    """Pick contrasting voices while preferring sufficiently observed authors."""
+
+    if not profiles or limit <= 0:
+        return []
+    needed = min(limit, len(profiles))
+    pool: list[dict[str, Any]] | None = None
+    for minimum in (5, 3, 1):
+        candidate_pool = [
+            profile
+            for profile in profiles
+            if int(profile.get("message_count", 0) or 0) >= minimum
+        ]
+        if len(candidate_pool) >= needed:
+            pool = candidate_pool
+            break
+    if pool is None:
+        pool = sorted(
+            profiles,
+            key=lambda item: int(item.get("message_count", 0) or 0),
+            reverse=True,
+        )
+
+    used: set[str] = set()
+
+    def choose(sort_key: Any) -> dict[str, Any] | None:
+        for candidate in sorted(pool or [], key=sort_key, reverse=True):
+            if candidate["author_key"] not in used:
+                used.add(candidate["author_key"])
+                return candidate
+        return None
+
+    selected: list[dict[str, Any]] = []
+    for sort_key in (
+        lambda item: (item["direction_score"], item["message_count"]),
+        lambda item: (-item["direction_score"], item["message_count"]),
+        lambda item: (-abs(item["direction_score"]), item["message_count"]),
+    ):
+        candidate = choose(sort_key)
+        if candidate:
+            selected.append(candidate)
+    role_keys = ("optimistic_anchor", "cautious_anchor", "balanced_observer")
+    denominator = relevant_total or sum(
+        int(profile.get("message_count", 0) or 0) for profile in profiles
+    )
+    for index, profile in enumerate(selected[:limit]):
+        profile["role"] = role_keys[index] if index < len(role_keys) else "observer"
+        profile["sample_share"] = round(
+            int(profile.get("message_count", 0) or 0) / max(1, denominator), 4
+        )
+        profile["sample_quality"] = (
+            "표본 충분"
+            if int(profile.get("message_count", 0) or 0) >= 5
+            else "참고용 표본"
+        )
+    return selected[:limit]
+
+
 def build_participant_profiles(
     rows: list[dict[str, Any]],
     *,
@@ -180,32 +243,11 @@ def build_participant_profiles(
             }
         )
 
-    used: set[str] = set()
-
-    def choose(sort_key: Any) -> dict[str, Any] | None:
-        for candidate in sorted(profiles, key=sort_key, reverse=True):
-            if candidate["author_key"] not in used:
-                used.add(candidate["author_key"])
-                return candidate
-        return None
-
-    selected: list[dict[str, Any]] = []
-    if profiles:
-        for sort_key in (
-            lambda item: (item["direction_score"], item["message_count"]),
-            lambda item: (-item["direction_score"], item["message_count"]),
-            lambda item: (-abs(item["direction_score"]), item["message_count"]),
-        ):
-            candidate = choose(sort_key)
-            if candidate:
-                selected.append(candidate)
-    role_keys = ("optimistic_anchor", "cautious_anchor", "balanced_observer")
-    for index, profile in enumerate(selected[: max(1, limit)]):
-        profile["role"] = role_keys[index] if index < len(role_keys) else "observer"
-        profile["sample_share"] = round(
-            profile["message_count"] / max(1, relevant_total), 4
-        )
-    return selected[:limit]
+    return select_contrasting_profiles(
+        profiles,
+        limit=limit,
+        relevant_total=relevant_total,
+    )
 
 
 def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
