@@ -333,3 +333,73 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "sample_size": classified,
         "reason": reason,
     }
+
+
+def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
+    """Translate the three lenses into one compact, explainable UI code.
+
+    The A/B/C code is a product-facing summary, not an established market
+    classification.  It keeps the dashboard decisive while preserving the
+    underlying Kostolany, Templeton, and Marks readings beside it.
+    """
+
+    bull_ratio = float(stage.get("bull_ratio", 0.0) or 0.0)
+    bear_ratio = float(stage.get("bear_ratio", 0.0) or 0.0)
+    euphoric_ratio = float(stage.get("euphoric_ratio", 0.0) or 0.0)
+    kostolany_index = int(stage.get("index", 1) or 1)
+
+    if bull_ratio >= 0.55 and euphoric_ratio >= 0.12:
+        templeton_stage = "도취"
+    elif bull_ratio >= 0.55:
+        templeton_stage = "낙관"
+    elif bear_ratio >= 0.55:
+        templeton_stage = "비관"
+    else:
+        templeton_stage = "회의"
+
+    pendulum = round((bull_ratio - bear_ratio) * 100, 1)
+    if pendulum >= 12:
+        marks_stage = "위험선호 쪽"
+        marks_code = "H+"
+    elif pendulum <= -12:
+        marks_stage = "위험회피 쪽"
+        marks_code = "H-"
+    else:
+        marks_stage = "중립·균형"
+        marks_code = "H0"
+
+    if kostolany_index >= 5:
+        code, label = "C2", "투매·절망"
+        summary = "세 관점의 교집합은 방어가 우선인 약세 극단입니다. 공포와 실제 훼손을 분리해 확인해야 합니다."
+    elif kostolany_index >= 4:
+        code, label = "C1", "약세 확산·방어"
+        summary = "세 관점의 교집합은 약세와 방어 심리입니다. 하락 전망이 실제 정보 훼손인지 점검해야 합니다."
+    elif kostolany_index == 3 or templeton_stage == "도취":
+        code, label = "B1", "분배·과열 경계"
+        summary = "상승 기대가 과열 쪽으로 기울 수 있는 교집합입니다. 추격보다 기대와 가치의 간격을 확인해야 합니다."
+    elif kostolany_index == 2 and templeton_stage == "낙관":
+        code, label = "A2", "상승 확산·낙관"
+        summary = "상승 전망이 넓게 확산되는 교집합입니다. 낙관이 실제 정보보다 앞서는지 확인해야 합니다."
+    elif kostolany_index in {0, 1, 2} and templeton_stage in {"회의", "낙관"}:
+        code, label = "A1", "상승 기대·확신 부족"
+        summary = "상승 가능성은 보이지만 세 관점 모두 확신이나 과열로 단정하지 않습니다. 확인과 포지션 크기가 핵심입니다."
+    else:
+        code, label = "M0", "혼합·관망"
+        summary = "세 관점의 방향이 엇갈리는 교집합입니다. 한쪽 결론보다 반대 시나리오와 대응 기준을 먼저 세워야 합니다."
+
+    templeton_code = {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}[templeton_stage]
+    return {
+        "code": code,
+        "label": label,
+        "summary": summary,
+        "confidence": float(stage.get("confidence", 0.0) or 0.0),
+        "sample_size": int(stage.get("sample_size", 0) or 0),
+        "pendulum": pendulum,
+        "marks_stage": marks_stage,
+        "templeton_stage": templeton_stage,
+        "axes": {
+            "kostolany": f"K{kostolany_index} · {stage.get('name', '미관측')}",
+            "templeton": f"{templeton_code} · {templeton_stage}",
+            "marks": f"{marks_code} · {marks_stage}",
+        },
+    }

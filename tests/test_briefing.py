@@ -1,4 +1,8 @@
-from market_psychology.briefing import build_participant_profiles, infer_kostolany_stage
+from market_psychology.briefing import (
+    build_participant_profiles,
+    infer_intersection_state,
+    infer_kostolany_stage,
+)
 
 
 def test_kostolany_stage_marks_euphoria_as_distribution():
@@ -27,6 +31,25 @@ def test_kostolany_stage_marks_empty_sample_without_overclaiming():
     assert stage["sample_size"] == 0
     assert stage["confidence"] == 0.0
     assert "계산할 수 없습니다" in stage["reason"]
+
+
+def test_intersection_state_exposes_a1_when_expectation_leads_confidence():
+    stage = {
+        "index": 2,
+        "name": "낙관·추세",
+        "confidence": 0.673,
+        "sample_size": 45547,
+        "bull_ratio": 0.094,
+        "bear_ratio": 0.023,
+        "euphoric_ratio": 0.0002,
+    }
+
+    state = infer_intersection_state(stage)
+
+    assert state["code"] == "A1"
+    assert state["templeton_stage"] == "회의"
+    assert state["marks_stage"] == "중립·균형"
+    assert state["axes"]["kostolany"].startswith("K2")
 
 
 def test_profile_builder_supports_cached_recent_analysis_rows():

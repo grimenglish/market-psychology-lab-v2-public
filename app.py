@@ -10,7 +10,11 @@ from typing import Any
 import streamlit as st
 
 from market_psychology.ai import OptionalAIAnalyzer, month_key
-from market_psychology.briefing import build_participant_profiles, infer_kostolany_stage
+from market_psychology.briefing import (
+    build_participant_profiles,
+    infer_intersection_state,
+    infer_kostolany_stage,
+)
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
 from market_psychology.parser import parse_kakao_bytes
@@ -140,6 +144,24 @@ def _inject_styles() -> None:
         .egg-stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .55rem .6rem; }
         .egg-stat span { display: block; color: var(--muted); font-size: .68rem; }
         .egg-stat strong { display: block; color: var(--ink); font-size: .9rem; margin-top: .12rem; }
+        .state-panel { border: 1px solid #c9ddf5; border-radius: 26px; background: linear-gradient(135deg, #f5f9ff 0%, #ffffff 58%, #f0fbf8 100%); box-shadow: 0 16px 34px rgba(16,42,67,.08); padding: 1.2rem 1.25rem; margin: .25rem 0 1.1rem; }
+        .state-kicker { color: var(--blue); font-size: .75rem; font-weight: 850; letter-spacing: .08em; }
+        .state-layout { display: grid; grid-template-columns: minmax(190px, .75fr) minmax(280px, 1.25fr); gap: 1.1rem; align-items: center; }
+        .state-code { color: var(--ink); font-size: clamp(3rem, 7vw, 5rem); font-weight: 900; line-height: .95; letter-spacing: -.06em; margin: .25rem 0 .35rem; }
+        .state-title { color: var(--ink); font-size: 1.35rem; font-weight: 850; margin-bottom: .45rem; }
+        .state-summary { color: #53677e; font-size: .88rem; line-height: 1.55; margin: 0; }
+        .state-meta { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .8rem; }
+        .state-pill { display: inline-flex; align-items: center; border-radius: 99px; background: #fff; border: 1px solid #d9e5f2; color: #40556d; padding: .35rem .6rem; font-size: .72rem; font-weight: 750; }
+        .state-pill strong { color: var(--ink); margin-left: .25rem; }
+        .intersection-card { border: 1px solid #dce8f4; border-radius: 21px; background: rgba(255,255,255,.82); padding: .55rem .7rem .7rem; }
+        .intersection-card svg { display: block; width: 100%; height: auto; }
+        .intersection-label { fill: #3b516a; font-size: 14px; font-weight: 850; }
+        .intersection-code { fill: #102a43; font-size: 27px; font-weight: 900; }
+        .intersection-note { fill: #6b7a90; font-size: 11px; font-weight: 750; }
+        .axis-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem; margin-top: .55rem; }
+        .axis-pill { border-radius: 12px; padding: .45rem .5rem; background: #f7faff; border: 1px solid #e0eaf5; color: #53677e; font-size: .7rem; line-height: 1.35; }
+        .axis-pill strong { display: block; color: var(--ink); font-size: .76rem; }
+        .state-panel + .section-label { margin-top: 1.3rem; }
         .theory-card { min-height: 260px; border: 1px solid var(--line); border-radius: 20px; background: #fff; box-shadow: 0 10px 24px rgba(16,42,67,.05); padding: 1rem 1.05rem; }
         .theory-card .theory-icon { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border-radius: 11px; background: #eaf2ff; color: #245cc7; font-weight: 850; margin-bottom: .65rem; }
         .theory-card.templeton .theory-icon { background: #fff1e8; color: #c35a14; }
@@ -165,6 +187,9 @@ def _inject_styles() -> None:
             .hero-badge { float: none; display: inline-flex; margin-top: .8rem; }
             .upload-card, .hero-card, .panel-card { border-radius: 18px; padding: 1rem; }
             .investor-card { min-height: 0; margin-bottom: .75rem; }
+            .state-layout { grid-template-columns: 1fr; gap: .55rem; }
+            .state-panel { padding: 1rem; }
+            .axis-row { grid-template-columns: 1fr; }
         }
         </style>
         """,
@@ -503,44 +528,87 @@ def _participant_profiles(
         return build_participant_profiles(rows, limit=limit)
 
 
+def _intersection_svg(state: dict[str, Any]) -> str:
+    code = html.escape(str(state.get("code", "M0")))
+    label = html.escape(str(state.get("label", "혼합·관망")))
+    return f"""
+    <svg viewBox="0 0 520 255" role="img" aria-label="세 투자철학 교집합 {code} {label}">
+      <circle cx="205" cy="108" r="91" fill="#5b8def" fill-opacity=".25" stroke="#5b8def" stroke-opacity=".45" stroke-width="2"/>
+      <circle cx="315" cy="108" r="91" fill="#f58a45" fill-opacity=".25" stroke="#f58a45" stroke-opacity=".45" stroke-width="2"/>
+      <circle cx="260" cy="164" r="91" fill="#26b7a2" fill-opacity=".25" stroke="#26b7a2" stroke-opacity=".45" stroke-width="2"/>
+      <text x="172" y="72" text-anchor="middle" class="intersection-label">K · 코스톨라니</text>
+      <text x="348" y="72" text-anchor="middle" class="intersection-label">T · 템플턴</text>
+      <text x="260" y="235" text-anchor="middle" class="intersection-label">H · 하워드 막스</text>
+      <circle cx="260" cy="132" r="42" fill="#ffffff" fill-opacity=".94" stroke="#ffffff" stroke-width="4"/>
+      <text x="260" y="129" text-anchor="middle" class="intersection-code">{code}</text>
+      <text x="260" y="148" text-anchor="middle" class="intersection-note">공통 신호</text>
+    </svg>
+    """
+
+
 def _render_theory_briefing(
     stage: dict[str, Any],
     metrics: list[dict[str, Any]],
 ) -> None:
+    state = infer_intersection_state(stage)
     classified = sum(int(row.get("classified", 0) or 0) for row in metrics)
     bull_ratio = float(stage.get("bull_ratio", 0.0) or 0.0)
     bear_ratio = float(stage.get("bear_ratio", 0.0) or 0.0)
-    euphoric_ratio = float(stage.get("euphoric_ratio", 0.0) or 0.0)
-    if bull_ratio >= 0.55 and euphoric_ratio >= 0.12:
-        templeton_stage = "도취"
+    templeton_stage = str(state["templeton_stage"])
+    if templeton_stage == "도취":
         templeton_body = "상승 기대가 확신과 추격 심리로 바뀌는지 경계합니다. 기대가 이미 가격에 반영됐는지와 가치의 간격을 따로 확인할 단계입니다."
-    elif bull_ratio >= 0.55:
-        templeton_stage = "낙관"
+    elif templeton_stage == "낙관":
         templeton_body = "좋은 이야기와 상승 기대가 넓게 확산됩니다. 낙관에 동조하기 전에 기대가 실제 정보보다 앞서 있는지 확인할 단계입니다."
-    elif bear_ratio >= 0.55:
-        templeton_stage = "비관"
+    elif templeton_stage == "비관":
         templeton_body = "부정적 뉴스와 손실 회피가 대화를 지배합니다. 군중의 공포와 기업·시장 가치가 같은 방향인지 분리해 검증할 단계입니다."
     else:
-        templeton_stage = "회의"
         templeton_body = "방향성은 있지만 확신이 부족합니다. 한쪽 결론을 서두르기보다 낙관·비관 시나리오의 확률과 반대 근거를 함께 놓고 볼 단계입니다."
     templeton_progress = {"비관": 18, "회의": 42, "낙관": 68, "도취": 90}[templeton_stage]
 
-    pendulum = round((bull_ratio - bear_ratio) * 100, 1)
-    if pendulum >= 12:
-        marks_stage = "위험선호 쪽"
+    pendulum = float(state["pendulum"])
+    marks_stage = str(state["marks_stage"])
+    if marks_stage == "위험선호 쪽":
         marks_body = "상승·도취 발언이 하락·회의보다 많아 위험을 감수하려는 분위기입니다. 진자가 낙관 쪽으로 기울수록 손실 가능성과 유동성 여유를 먼저 확인해야 합니다."
-    elif pendulum <= -12:
-        marks_stage = "위험회피 쪽"
+    elif marks_stage == "위험회피 쪽":
         marks_body = "하락·회의 발언이 상승·도취보다 많아 방어적인 분위기입니다. 공포가 과도한지, 실제 훼손인지 구분할 수 있도록 반대 증거를 확인해야 합니다."
     else:
-        marks_stage = "중립·균형"
         marks_body = "상승과 하락의 힘이 크게 벌어지지 않아 진자가 중앙에 가깝습니다. 방향을 맞히기보다 포지션 크기와 실패 시 대응을 먼저 설계할 구간입니다."
     marks_progress = max(8, min(92, 50 + pendulum / 2))
     egg_progress = round((int(stage.get("index", 1) or 1) / 5) * 100)
 
-    st.markdown('<div class="section-label">3인의 투자 철학 브리핑</div>', unsafe_allow_html=True)
+    axes = state["axes"]
+    st.markdown('<div class="section-label">현재 시장심리 한눈에</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="briefing-intro">같은 대화 표본을 코스톨라니·템플턴·하워드 막스의 서로 다른 렌즈로 읽었습니다. 아래 문장은 매매 지시가 아니라 각 렌즈가 던지는 질문입니다.</div>',
+        f"""
+        <div class="state-panel">
+          <div class="state-layout">
+            <div>
+              <div class="state-kicker">현재 통합 국면 · 서비스 자체 요약 코드</div>
+              <div class="state-code">{html.escape(str(state['code']))}</div>
+              <div class="state-title">{html.escape(str(state['label']))}</div>
+              <p class="state-summary">{html.escape(str(state['summary']))}</p>
+              <div class="state-meta">
+                <span class="state-pill">판정 확실성 <strong>{_fmt_pct(float(state['confidence']))}</strong></span>
+                <span class="state-pill">분류 표본 <strong>{int(state['sample_size']):,}건</strong></span>
+                <span class="state-pill">진자 <strong>{float(state['pendulum']):+.1f}</strong></span>
+              </div>
+            </div>
+            <div class="intersection-card">
+              {_intersection_svg(state)}
+              <div class="axis-row">
+                <div class="axis-pill"><strong>K · 코스톨라니</strong>{html.escape(str(axes['kostolany']))}</div>
+                <div class="axis-pill"><strong>T · 템플턴</strong>{html.escape(str(axes['templeton']))}</div>
+                <div class="axis-pill"><strong>H · 하워드 막스</strong>{html.escape(str(axes['marks']))}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown('<div class="section-label">3개 투자철학 상세 읽기</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="briefing-intro">위의 큰 코드는 세 관점의 교집합을 먼저 요약한 것입니다. 아래 카드에서 각 이론이 왜 그렇게 읽었는지와 확인할 질문을 확인하세요.</div>',
         unsafe_allow_html=True,
     )
     cards = (
@@ -603,6 +671,8 @@ def _render_investor_briefing(
     source_id: str | None,
     metrics: list[dict[str, Any]],
 ) -> None:
+    stage = infer_kostolany_stage(metrics)
+    _render_theory_briefing(stage, metrics)
     st.markdown('<div class="section-label">대화 속 대표 참여자 3명</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="briefing-intro">아래 카드는 이 TXT에서 실제로 관측된 참여자 중 상승·하락·혼합 방향성이 가장 대비되는 3명을 골라, 근거 발언과 함께 설명한 결과입니다. 익명 가명과 표본 수를 함께 표시합니다.</div>',
@@ -611,15 +681,14 @@ def _render_investor_briefing(
     profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
     if not profiles:
         st.info("투자 관련 발언이 있는 참여자가 아직 없습니다. TXT를 업로드하면 이곳에 3인의 관점이 생성됩니다.")
-        return
-    columns = st.columns(len(profiles))
-    for column, profile in zip(columns, profiles):
-        with column:
-            st.markdown(_investor_profile_html(profile), unsafe_allow_html=True)
-    if len(profiles) < 3:
-        st.caption(f"현재 유효한 투자 참여자는 {len(profiles)}명입니다. 서로 다른 3인의 비교는 3명 이상 관측될 때 완성됩니다.")
+    else:
+        columns = st.columns(len(profiles))
+        for column, profile in zip(columns, profiles):
+            with column:
+                st.markdown(_investor_profile_html(profile), unsafe_allow_html=True)
+        if len(profiles) < 3:
+            st.caption(f"현재 유효한 투자 참여자는 {len(profiles)}명입니다. 서로 다른 3인의 비교는 3명 이상 관측될 때 완성됩니다.")
 
-    stage = infer_kostolany_stage(metrics)
     st.markdown('<div class="section-label">앙드레 코스톨라니 달걀 위치</div>', unsafe_allow_html=True)
     egg_col, copy_col = st.columns([1.55, 1])
     with egg_col:
@@ -641,7 +710,6 @@ def _render_investor_briefing(
             """,
             unsafe_allow_html=True,
         )
-    _render_theory_briefing(stage, metrics)
     st.markdown(
         '<div class="disclaimer-card">이 위치와 철학 카드는 TXT의 투자 관련 발언 비중·최근 방향성 변화·도취/회의 단서를 합친 설명 가능한 심리 추정입니다. 실제 가격·거래량을 넣은 시장 국면 판정이나 매매 신호가 아닙니다.</div>',
         unsafe_allow_html=True,
