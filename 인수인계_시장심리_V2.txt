@@ -23,6 +23,8 @@
 - 실제 카카오톡 TXT 105,018건을 파싱했고, 동일 파일 재업로드는 0건, 부분 겹침 업로드의 초과 발생분 보존을 확인했다.
 - GitHub 비공개 저장소 grimenglish/market-psychology-lab-v2를 만들고 main 브랜치로 소스를 업로드했다.
 - Google Sheets 비공개 문서 Market Psychology Lab V2를 만들고 고정 탭/열 계약을 구성했다.
+- Google Cloud 프로젝트 market-psychology-lab-v2 (project ID: eminent-glider-516606-u9)와 서비스 계정 market-psychology-app@eminent-glider-516606-u9.iam.gserviceaccount.com을 만들었다.
+- Google Sheets API를 활성화하고 서비스 계정을 시트 편집자로 공유했다. 서비스 계정으로 실제 시트 메타데이터와 7개 탭 접근을 확인했다.
 
 2. 실행 방법
 
@@ -31,21 +33,22 @@ python -m venv .venv
 pip install -r requirements.txt
 streamlit run app.py
 
-3. Google Sheets 연결
+3. Google Sheets 연결 상태
 
-- 개인용 비공개 시트를 만든다.
-- 서비스 계정 이메일을 시트 편집자로 공유한다.
-- Streamlit Secrets에 GOOGLE_SHEETS_ID, GOOGLE_OWNER_ID, gcp_service_account를 넣는다.
-- 앱을 재시작하면 탭이 자동으로 생기고 로컬 캐시와 동기화된다.
-- Google Sheets 운영 시 PSEUDONYM_SECRET을 고정 Secrets로 설정해야 가명과 중복 키가 유지된다.
+- 문서명은 Market Psychology Lab V2이고 문서 ID는 1wVsSDCJvrtHXZsS3MRGfnShKXx1qk3RQxC2SsrEGDls이다.
+- 일반 액세스는 제한됨으로 유지하고, 서비스 계정만 편집자로 공유했다.
+- Google Sheets API를 활성화했다.
+- Streamlit 배포 설정의 Secrets에 GOOGLE_SHEETS_ID, GOOGLE_OWNER_ID, PSEUDONYM_SECRET, gcp_service_account를 저장했다.
+- PSEUDONYM_SECRET은 고정 값으로 저장했으므로 앱 재시작 후에도 가명과 중복 키가 유지된다.
 - Google Sheets는 RLS가 아니므로 사용자별 비공개 시트를 권장한다.
 
 4. 원격 배포 상태
 
 - GitHub: 완료. 저장소는 비공개이며 원본 카카오톡 TXT와 로컬 DB는 업로드하지 않았다.
 - Streamlit Community Cloud: 무료 워크스페이스에서 새 비공개 앱의 Deploy 버튼이 비활성화되어 완료하지 못했다. 화면에 "You can only have one private app per workspace on Community Cloud"가 표시됐다. 기존 앱을 덮어쓰거나 공개 전환하지 않았다.
-- Google Sheets: 문서 생성 및 레이아웃 구성 완료. 문서 ID는 1wVsSDCJvrtHXZsS3MRGfnShKXx1qk3RQxC2SsrEGDls이며 현재 소유자 전용이다.
-- Google Sheets 원격 동기화: 서비스 계정 생성, 시트 공유, Streamlit Secrets 입력이 남아 있다. 이 작업은 비밀키/권한 변경이 포함되므로 실행 직전 확인 후 진행한다.
+- Google Sheets: 문서 생성·레이아웃·서비스 계정 공유·API 활성화 완료. 문서 ID는 1wVsSDCJvrtHXZsS3MRGfnShKXx1qk3RQxC2SsrEGDls이며 일반 액세스는 제한됨이다.
+- Google Sheets 원격 연결: 서비스 계정 인증으로 7개 탭 접근을 확인했고, Streamlit Secrets 저장도 완료했다. 서비스 계정 JSON 키는 GitHub에 올리지 않았다.
+- 키 관리: 현재 생성된 키 중 운영에 사용할 키만 남기고, 사용하지 않는 키는 별도 확인 후 Google Cloud에서 폐기한다.
 - 이전 V1 JSON의 실제 파일이 없어 기존 25명 기준 목록의 자동 매핑은 보류했다.
 - 실제 시장 데이터 연동과 백테스트는 검증 가능한 자료 소스를 정한 뒤 별도 단계로 진행한다.
 
