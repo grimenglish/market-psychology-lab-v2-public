@@ -140,6 +140,21 @@ def _inject_styles() -> None:
         .egg-stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .55rem .6rem; }
         .egg-stat span { display: block; color: var(--muted); font-size: .68rem; }
         .egg-stat strong { display: block; color: var(--ink); font-size: .9rem; margin-top: .12rem; }
+        .theory-card { min-height: 260px; border: 1px solid var(--line); border-radius: 20px; background: #fff; box-shadow: 0 10px 24px rgba(16,42,67,.05); padding: 1rem 1.05rem; }
+        .theory-card .theory-icon { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border-radius: 11px; background: #eaf2ff; color: #245cc7; font-weight: 850; margin-bottom: .65rem; }
+        .theory-card.templeton .theory-icon { background: #fff1e8; color: #c35a14; }
+        .theory-card.marks .theory-icon { background: #e4faf5; color: #087f6f; }
+        .theory-card h4 { color: var(--ink); font-size: 1.05rem; margin: 0 0 .15rem; }
+        .theory-card .theory-stage { color: var(--blue); font-weight: 850; font-size: .82rem; margin-bottom: .55rem; }
+        .theory-card.templeton .theory-stage { color: #c35a14; }
+        .theory-card.marks .theory-stage { color: #087f6f; }
+        .theory-card p { color: #53677e; font-size: .82rem; line-height: 1.52; min-height: 5.2rem; margin: .35rem 0 .7rem; }
+        .theory-meter { height: 9px; border-radius: 99px; background: linear-gradient(90deg, #d9e8ff, #eaf8f3, #ffe4cd); overflow: hidden; }
+        .theory-meter span { display: block; height: 100%; border-radius: inherit; background: #2f6fed; }
+        .theory-card.templeton .theory-meter span { background: #f97316; }
+        .theory-card.marks .theory-meter span { background: #14b8a6; }
+        .theory-meter-label { display: flex; justify-content: space-between; color: var(--muted); font-size: .68rem; margin-top: .3rem; }
+        .theory-foot { color: var(--muted); font-size: .72rem; margin-top: .65rem; }
         .disclaimer-card { border-radius: 14px; background: #fff8e7; border: 1px solid #f6d58a; color: #75510d; padding: .75rem .9rem; font-size: .78rem; line-height: 1.5; margin-top: .8rem; }
         .stButton > button, .stDownloadButton > button { border-radius: 12px; font-weight: 750; min-height: 2.65rem; }
         .stButton > button[kind="primary"] { background: var(--blue); border-color: var(--blue); }
@@ -488,15 +503,109 @@ def _participant_profiles(
         return build_participant_profiles(rows, limit=limit)
 
 
+def _render_theory_briefing(
+    stage: dict[str, Any],
+    metrics: list[dict[str, Any]],
+) -> None:
+    classified = sum(int(row.get("classified", 0) or 0) for row in metrics)
+    bull_ratio = float(stage.get("bull_ratio", 0.0) or 0.0)
+    bear_ratio = float(stage.get("bear_ratio", 0.0) or 0.0)
+    euphoric_ratio = float(stage.get("euphoric_ratio", 0.0) or 0.0)
+    if bull_ratio >= 0.55 and euphoric_ratio >= 0.12:
+        templeton_stage = "도취"
+        templeton_body = "상승 기대가 확신과 추격 심리로 바뀌는지 경계합니다. 기대가 이미 가격에 반영됐는지와 가치의 간격을 따로 확인할 단계입니다."
+    elif bull_ratio >= 0.55:
+        templeton_stage = "낙관"
+        templeton_body = "좋은 이야기와 상승 기대가 넓게 확산됩니다. 낙관에 동조하기 전에 기대가 실제 정보보다 앞서 있는지 확인할 단계입니다."
+    elif bear_ratio >= 0.55:
+        templeton_stage = "비관"
+        templeton_body = "부정적 뉴스와 손실 회피가 대화를 지배합니다. 군중의 공포와 기업·시장 가치가 같은 방향인지 분리해 검증할 단계입니다."
+    else:
+        templeton_stage = "회의"
+        templeton_body = "방향성은 있지만 확신이 부족합니다. 한쪽 결론을 서두르기보다 낙관·비관 시나리오의 확률과 반대 근거를 함께 놓고 볼 단계입니다."
+    templeton_progress = {"비관": 18, "회의": 42, "낙관": 68, "도취": 90}[templeton_stage]
+
+    pendulum = round((bull_ratio - bear_ratio) * 100, 1)
+    if pendulum >= 12:
+        marks_stage = "위험선호 쪽"
+        marks_body = "상승·도취 발언이 하락·회의보다 많아 위험을 감수하려는 분위기입니다. 진자가 낙관 쪽으로 기울수록 손실 가능성과 유동성 여유를 먼저 확인해야 합니다."
+    elif pendulum <= -12:
+        marks_stage = "위험회피 쪽"
+        marks_body = "하락·회의 발언이 상승·도취보다 많아 방어적인 분위기입니다. 공포가 과도한지, 실제 훼손인지 구분할 수 있도록 반대 증거를 확인해야 합니다."
+    else:
+        marks_stage = "중립·균형"
+        marks_body = "상승과 하락의 힘이 크게 벌어지지 않아 진자가 중앙에 가깝습니다. 방향을 맞히기보다 포지션 크기와 실패 시 대응을 먼저 설계할 구간입니다."
+    marks_progress = max(8, min(92, 50 + pendulum / 2))
+    egg_progress = round((int(stage.get("index", 1) or 1) / 5) * 100)
+
+    st.markdown('<div class="section-label">3인의 투자 철학 브리핑</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="briefing-intro">같은 대화 표본을 코스톨라니·템플턴·하워드 막스의 서로 다른 렌즈로 읽었습니다. 아래 문장은 매매 지시가 아니라 각 렌즈가 던지는 질문입니다.</div>',
+        unsafe_allow_html=True,
+    )
+    cards = (
+        (
+            "theory-card kostolany",
+            "🥚",
+            "앙드레 코스톨라니",
+            str(stage.get("name", "초기 상승")),
+            f"달걀 위치는 <b>{html.escape(str(stage.get('short', '중간 구간')))}</b>로 추정됩니다. {html.escape(str(stage.get('reason', '표본이 부족합니다.')))}",
+            egg_progress,
+            "바닥·축적",
+            "투매·절망",
+            f"채팅 기반 위치 확실성 {_fmt_pct(float(stage.get('confidence', 0.0) or 0.0))}",
+        ),
+        (
+            "theory-card templeton",
+            "◌",
+            "존 템플턴",
+            templeton_stage,
+            templeton_body,
+            templeton_progress,
+            "비관",
+            "도취",
+            f"상승·도취 {_fmt_pct(bull_ratio)} · 하락·회의 {_fmt_pct(bear_ratio)}",
+        ),
+        (
+            "theory-card marks",
+            "↔",
+            "하워드 막스",
+            f"위험 선호 진자 {pendulum:+.1f} · {marks_stage}",
+            marks_body,
+            marks_progress,
+            "위험회피",
+            "위험선호",
+            f"분류 표본 {classified:,}건 기준",
+        ),
+    )
+    columns = st.columns(3)
+    for column, (card_class, icon, name, heading, body, progress, left, right, foot) in zip(columns, cards):
+        with column:
+            st.markdown(
+                f"""
+                <article class="{card_class}">
+                  <div class="theory-icon">{icon}</div>
+                  <h4>{html.escape(name)}</h4>
+                  <div class="theory-stage">{html.escape(heading)}</div>
+                  <p>{body}</p>
+                  <div class="theory-meter"><span style="width:{float(progress):.1f}%"></span></div>
+                  <div class="theory-meter-label"><span>{html.escape(left)}</span><span>{html.escape(right)}</span></div>
+                  <div class="theory-foot">{html.escape(foot)}</div>
+                </article>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
 def _render_investor_briefing(
     repository: Any,
     owner_id: str,
     source_id: str | None,
     metrics: list[dict[str, Any]],
 ) -> None:
-    st.markdown('<div class="section-label">오늘의 3인 투자자 관점</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">대화 속 대표 참여자 3명</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="briefing-intro">대화량이 많은 사람 3명을 단순히 나열하지 않고, 상승·하락·혼합 방향성이 가장 대비되는 실제 가명 참여자를 골라 근거 발언과 함께 요약했습니다.</div>',
+        '<div class="briefing-intro">아래 카드는 이 TXT에서 실제로 관측된 참여자 중 상승·하락·혼합 방향성이 가장 대비되는 3명을 골라, 근거 발언과 함께 설명한 결과입니다. 익명 가명과 표본 수를 함께 표시합니다.</div>',
         unsafe_allow_html=True,
     )
     profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
@@ -532,8 +641,9 @@ def _render_investor_briefing(
             """,
             unsafe_allow_html=True,
         )
+    _render_theory_briefing(stage, metrics)
     st.markdown(
-        '<div class="disclaimer-card">이 위치는 TXT의 투자 관련 발언 비중·최근 방향성 변화·도취/회의 단서를 합친 설명 가능한 심리 추정입니다. 실제 가격·거래량을 넣은 시장 국면 판정이나 매매 신호가 아닙니다.</div>',
+        '<div class="disclaimer-card">이 위치와 철학 카드는 TXT의 투자 관련 발언 비중·최근 방향성 변화·도취/회의 단서를 합친 설명 가능한 심리 추정입니다. 실제 가격·거래량을 넣은 시장 국면 판정이나 매매 신호가 아닙니다.</div>',
         unsafe_allow_html=True,
     )
 
@@ -746,49 +856,6 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
             st.dataframe(chart, use_container_width=True)
     except ImportError:
         st.dataframe(metrics, use_container_width=True)
-
-    latest = metrics[-1]
-    bearish = latest.get("bearish", 0) + latest.get("skeptical", 0)
-    bullish = latest.get("bullish", 0) + latest.get("euphoric", 0)
-    classified = max(1, latest.get("classified", 0))
-    bull_ratio = bullish / classified
-    bear_ratio = bearish / classified
-    risk_pendulum = round((bull_ratio - bear_ratio) * 100, 1)
-
-    if bull_ratio >= 0.65:
-        templeton = "낙관에서 도취로 기울 가능성"
-    elif bear_ratio >= 0.65:
-        templeton = "비관 우세"
-    elif bull_ratio > bear_ratio:
-        templeton = "비관에서 회의 또는 낙관으로 이동하는 혼합 구간"
-    elif bear_ratio > bull_ratio:
-        templeton = "회의 또는 비관 우세"
-    else:
-        templeton = "중립·혼재"
-
-    if bear_ratio > 0.60 and latest.get("bullish", 0) > 0:
-        kostolany = "상승 인정과 하락 불신이 공존하는 초기 반등 가설"
-    elif bull_ratio > 0.60:
-        kostolany = "상승 추종 또는 과열 가능성 가설"
-    elif bear_ratio > 0.60:
-        kostolany = "하락 과장 또는 투매 심리 가능성 가설"
-    else:
-        kostolany = "방향성 혼합 구간"
-
-    st.subheader("이론 교차 점검")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("코스톨라니", kostolany)
-    c2.metric("템플턴", templeton)
-    c3.metric(
-        "하워드 막스 진자",
-        f"{risk_pendulum:+.1f} "
-        f"({'위험선호' if risk_pendulum > 0 else '위험회피' if risk_pendulum < 0 else '중립'})",
-    )
-    st.caption(
-        "세 이론의 단계 대응은 이 서비스가 만든 해석 모형입니다. 실제 가격 데이터가 연결되지 않은 "
-        "상태에서는 채팅 표본만으로 국면을 확정하지 않습니다."
-    )
-
 
 def _source_form(
     repository: Any,
