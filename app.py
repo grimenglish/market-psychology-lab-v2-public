@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 from datetime import date, datetime, timedelta
@@ -9,6 +10,7 @@ from typing import Any
 import streamlit as st
 
 from market_psychology.ai import OptionalAIAnalyzer, month_key
+from market_psychology.briefing import infer_kostolany_stage
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
 from market_psychology.parser import parse_kakao_bytes
@@ -107,6 +109,38 @@ def _inject_styles() -> None:
         [data-testid="stMetricValue"] { color: var(--ink); font-weight: 800; }
         .section-label { color: var(--ink); font-size: 1.05rem; font-weight: 800; margin: 1.5rem 0 .7rem; }
         .small-muted { color: var(--muted); font-size: .82rem; }
+        .briefing-intro { color: var(--muted); margin: -.2rem 0 1rem; font-size: .92rem; }
+        .investor-card {
+            min-height: 330px; border: 1px solid var(--line); border-radius: 22px; background: #fff;
+            box-shadow: 0 12px 28px rgba(16,42,67,.06); padding: 1.15rem 1.15rem 1rem;
+            border-top: 4px solid #2f6fed;
+        }
+        .investor-card.cautious { border-top-color: #f97316; }
+        .investor-card.balanced { border-top-color: #14b8a6; }
+        .investor-card .card-top { display: flex; justify-content: space-between; gap: .6rem; align-items: center; margin-bottom: .75rem; }
+        .investor-card .chip { display: inline-flex; padding: .3rem .55rem; border-radius: 99px; background: #eaf2ff; color: #245cc7; font-size: .72rem; font-weight: 800; }
+        .investor-card.cautious .chip { background: #fff1e8; color: #c35a14; }
+        .investor-card.balanced .chip { background: #e4faf5; color: #087f6f; }
+        .investor-card .sample { color: var(--muted); font-size: .72rem; white-space: nowrap; }
+        .investor-card h4 { color: var(--ink); font-size: 1.12rem; margin: 0 0 .28rem; }
+        .investor-card .headline { color: #2d4560; font-size: .86rem; line-height: 1.45; min-height: 2.55rem; margin-bottom: .8rem; }
+        .investor-facts { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem; margin-bottom: .75rem; }
+        .investor-fact { border-radius: 12px; background: #f6f8fb; padding: .5rem .55rem; }
+        .investor-fact .label { color: var(--muted); display: block; font-size: .68rem; margin-bottom: .12rem; }
+        .investor-fact .value { color: var(--ink); display: block; font-size: .78rem; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .investor-card .quote { border-left: 3px solid #cbd9ec; padding: .45rem .6rem; color: #53677e; font-size: .76rem; line-height: 1.45; margin: .35rem 0 0; background: #fbfcfe; }
+        .investor-card .meta { color: var(--muted); font-size: .72rem; margin-top: .65rem; }
+        .egg-card { border: 1px solid var(--line); border-radius: 24px; background: #fff; box-shadow: 0 12px 28px rgba(16,42,67,.06); padding: .8rem; }
+        .egg-card svg { display: block; width: 100%; height: auto; }
+        .egg-copy { border: 1px solid var(--line); border-radius: 20px; background: linear-gradient(145deg, #fff, #f4f8ff); padding: 1.1rem 1.15rem; }
+        .egg-copy .stage-kicker { color: var(--blue); font-size: .72rem; font-weight: 850; letter-spacing: .08em; text-transform: uppercase; }
+        .egg-copy h3 { color: var(--ink); font-size: 1.45rem; margin: .25rem 0 .35rem; }
+        .egg-copy p { color: #53677e; font-size: .86rem; line-height: 1.55; margin: .35rem 0 .8rem; }
+        .egg-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+        .egg-stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .55rem .6rem; }
+        .egg-stat span { display: block; color: var(--muted); font-size: .68rem; }
+        .egg-stat strong { display: block; color: var(--ink); font-size: .9rem; margin-top: .12rem; }
+        .disclaimer-card { border-radius: 14px; background: #fff8e7; border: 1px solid #f6d58a; color: #75510d; padding: .75rem .9rem; font-size: .78rem; line-height: 1.5; margin-top: .8rem; }
         .stButton > button, .stDownloadButton > button { border-radius: 12px; font-weight: 750; min-height: 2.65rem; }
         .stButton > button[kind="primary"] { background: var(--blue); border-color: var(--blue); }
         div[data-testid="stExpander"] { border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.7); }
@@ -115,6 +149,7 @@ def _inject_styles() -> None:
             .page-title { font-size: 2.1rem; }
             .hero-badge { float: none; display: inline-flex; margin-top: .8rem; }
             .upload-card, .hero-card, .panel-card { border-radius: 18px; padding: 1rem; }
+            .investor-card { min-height: 0; margin-bottom: .75rem; }
         }
         </style>
         """,
@@ -239,6 +274,218 @@ def _backend_status(repository: Any) -> None:
 
 def _fmt_pct(value: float) -> str:
     return f"{value * 100:.1f}%"
+
+
+def _top_label(
+    counts: dict[str, int],
+    labels: dict[str, str],
+    *,
+    default: str = "뚜렷한 단서 없음",
+) -> str:
+    if not counts:
+        return default
+    key = max(counts, key=lambda item: (int(counts[item]), item))
+    return labels.get(key, key)
+
+
+def _investor_profile_html(profile: dict[str, Any]) -> str:
+    role = str(profile.get("role", "observer"))
+    role_labels = {
+        "optimistic_anchor": "상승 관점",
+        "cautious_anchor": "하락 경계 관점",
+        "balanced_observer": "관망·혼합 관점",
+        "observer": "참여자 관점",
+    }
+    role_class = {
+        "optimistic_anchor": "optimistic",
+        "cautious_anchor": "cautious",
+        "balanced_observer": "balanced",
+    }.get(role, "balanced")
+    score = float(profile.get("direction_score", 0.0) or 0.0)
+    if score >= 0.35:
+        type_label = "낙관·추종형"
+    elif score >= 0.15:
+        type_label = "반등 기대형"
+    elif score <= -0.35:
+        type_label = "하락·방어형"
+    elif score <= -0.15:
+        type_label = "약세 경계형"
+    else:
+        type_label = "관망·혼합형"
+
+    position = _top_label(
+        profile.get("position_counts", {}),
+        {"long": "롱·매수", "short": "숏·매도", "mixed": "양방향", "flat": "관망"},
+    )
+    target = _top_label(
+        profile.get("target_counts", {}),
+        {},
+        default="시장 전반",
+    )
+    horizon = _top_label(
+        profile.get("horizon_counts", {}),
+        {"short": "단기", "medium": "중기", "long": "장기"},
+        default="기간 불명확",
+    )
+    emotion = _top_label(
+        profile.get("emotion_counts", {}),
+        {"fear": "불안", "greed": "탐욕·도취", "frustration": "답답함", "hope": "희망", "mixed": "복합 감정"},
+        default="감정 단서 없음",
+    )
+    latest = profile.get("latest", {}) or {}
+    stance_label = {
+        "bullish": "상승",
+        "euphoric": "도취",
+        "bearish": "하락",
+        "skeptical": "회의",
+        "mixed": "혼합",
+        "neutral": "중립",
+        "hope": "희망",
+    }.get(str(latest.get("stance", "")), "미관측")
+    if role == "optimistic_anchor":
+        headline = "상승 가능성을 가장 강하게 보는 목소리입니다."
+    elif role == "cautious_anchor":
+        headline = "하락 위험과 실패 가능성을 가장 크게 경계하는 목소리입니다."
+    else:
+        headline = "상승과 하락을 함께 열어 두고 확인하려는 목소리입니다."
+    evidence = profile.get("evidence", []) or []
+    quote = str(evidence[0].get("text", "")) if evidence else "대표 근거 발언이 없습니다."
+    quote = quote.replace("\n", " ").strip()
+    if len(quote) > 150:
+        quote = quote[:147] + "…"
+    rationale = str(evidence[0].get("rationale", "")) if evidence else ""
+    message_count = int(profile.get("message_count", 0) or 0)
+    confidence = _fmt_pct(float(profile.get("avg_confidence", 0.0) or 0.0))
+    sample_share = _fmt_pct(float(profile.get("sample_share", 0.0) or 0.0))
+    alias = html.escape(str(profile.get("author_alias", "가명 참여자")))
+    return f"""
+    <article class="investor-card {role_class}">
+      <div class="card-top">
+        <span class="chip">{html.escape(role_labels.get(role, "참여자 관점"))}</span>
+        <span class="sample">{message_count:,}건 · 표본 {sample_share}</span>
+      </div>
+      <h4>{alias} · {html.escape(type_label)}</h4>
+      <div class="headline">{html.escape(headline)} 최근 발언 태도는 <b>{html.escape(stance_label)}</b>입니다.</div>
+      <div class="investor-facts">
+        <div class="investor-fact"><span class="label">현재 포지션</span><span class="value">{html.escape(position)}</span></div>
+        <div class="investor-fact"><span class="label">주요 대상</span><span class="value">{html.escape(target)}</span></div>
+        <div class="investor-fact"><span class="label">시간축</span><span class="value">{html.escape(horizon)}</span></div>
+        <div class="investor-fact"><span class="label">감정 신호</span><span class="value">{html.escape(emotion)}</span></div>
+      </div>
+      <div class="quote">“{html.escape(quote)}”</div>
+      <div class="meta">평균 분류 확실성 {html.escape(confidence)} · {html.escape(rationale[:100])}</div>
+    </article>
+    """
+
+
+def _kostolany_egg_svg(stage: dict[str, Any]) -> str:
+    points = (
+        (112, 230, "바닥·축적"),
+        (245, 88, "초기 상승"),
+        (450, 48, "낙관·추세"),
+        (655, 88, "분배·과열"),
+        (788, 230, "하락·공포"),
+        (450, 304, "투매·절망"),
+    )
+    active_index = int(stage.get("index", 1) or 1)
+    active_index = min(max(active_index, 0), len(points) - 1)
+    active_x, active_y, _ = points[active_index]
+    color = html.escape(str(stage.get("color", "#2f6fed")))
+    active_name = html.escape(str(stage.get("name", "초기 상승")))
+    circles: list[str] = []
+    for index, (x, y, label) in enumerate(points):
+        is_active = index == active_index
+        node_color = color if is_active else "#b9c7d8"
+        radius = 12 if is_active else 8
+        label_y = y - 19 if y < 160 else y + 31
+        circles.append(
+            f'<circle cx="{x}" cy="{y}" r="{radius}" fill="{node_color}" '
+            f'opacity="{1 if is_active else .9}" stroke="#ffffff" stroke-width="4"/>'
+            f'<text x="{x}" y="{label_y}" text-anchor="middle" class="egg-label">{html.escape(label)}</text>'
+        )
+        if is_active:
+            circles.append(
+                f'<circle cx="{x}" cy="{y}" r="23" fill="none" stroke="{color}" '
+                'stroke-width="3" stroke-dasharray="4 5" opacity=".75"/>'
+                f'<text x="{x}" y="{y + 5}" text-anchor="middle" class="egg-now">현재</text>'
+            )
+    return f"""
+    <div class="egg-card">
+      <svg viewBox="0 0 900 360" role="img" aria-label="앙드레 코스톨라니 달걀 위치: {active_name}">
+        <defs>
+          <linearGradient id="eggFill" x1="0" x2="1" y1="0" y2="1">
+            <stop offset="0%" stop-color="#eff6ff"/>
+            <stop offset="52%" stop-color="#f9fbff"/>
+            <stop offset="100%" stop-color="#fff4eb"/>
+          </linearGradient>
+          <filter id="eggShadow" x="-20%" y="-20%" width="140%" height="140%">
+            <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#173b5c" flood-opacity=".12"/>
+          </filter>
+        </defs>
+        <path d="M112 230 C125 112 245 42 450 48 C655 42 775 112 788 230 C785 306 650 335 450 304 C250 335 115 306 112 230Z" fill="url(#eggFill)" filter="url(#eggShadow)" stroke="#d9e5f2" stroke-width="2"/>
+        <path d="M112 230 C180 98 305 50 450 48 C595 50 720 98 788 230 C695 170 590 145 450 145 C310 145 205 170 112 230Z" fill="#ffffff" opacity=".48"/>
+        <path d="M112 230 C155 105 300 48 450 48 C600 48 745 105 788 230 C735 285 610 304 450 304 C290 304 165 285 112 230Z" fill="none" stroke="#9db4cf" stroke-width="2.5" stroke-dasharray="7 8" opacity=".75"/>
+        <text x="450" y="18" text-anchor="middle" class="egg-title">KOSTOLANY EGG · chat-based estimate</text>
+        {''.join(circles)}
+        <line x1="{active_x}" y1="{active_y + 29}" x2="{active_x}" y2="{active_y + 48}" stroke="{color}" stroke-width="2"/>
+      </svg>
+    </div>
+    <style>
+      .egg-title {{ fill: #6b7a90; font-size: 13px; font-weight: 800; letter-spacing: 1.2px; }}
+      .egg-label {{ fill: #40556d; font-size: 14px; font-weight: 750; }}
+      .egg-now {{ fill: #ffffff; font-size: 9px; font-weight: 850; }}
+    </style>
+    """
+
+
+def _render_investor_briefing(
+    repository: Any,
+    owner_id: str,
+    source_id: str | None,
+    metrics: list[dict[str, Any]],
+) -> None:
+    st.markdown('<div class="section-label">오늘의 3인 투자자 관점</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="briefing-intro">대화량이 많은 사람 3명을 단순히 나열하지 않고, 상승·하락·혼합 방향성이 가장 대비되는 실제 가명 참여자를 골라 근거 발언과 함께 요약했습니다.</div>',
+        unsafe_allow_html=True,
+    )
+    profiles = repository.participant_profiles(owner_id, source_id, limit=3)
+    if not profiles:
+        st.info("투자 관련 발언이 있는 참여자가 아직 없습니다. TXT를 업로드하면 이곳에 3인의 관점이 생성됩니다.")
+        return
+    columns = st.columns(len(profiles))
+    for column, profile in zip(columns, profiles):
+        with column:
+            st.markdown(_investor_profile_html(profile), unsafe_allow_html=True)
+    if len(profiles) < 3:
+        st.caption(f"현재 유효한 투자 참여자는 {len(profiles)}명입니다. 서로 다른 3인의 비교는 3명 이상 관측될 때 완성됩니다.")
+
+    stage = infer_kostolany_stage(metrics)
+    st.markdown('<div class="section-label">앙드레 코스톨라니 달걀 위치</div>', unsafe_allow_html=True)
+    egg_col, copy_col = st.columns([1.55, 1])
+    with egg_col:
+        st.markdown(_kostolany_egg_svg(stage), unsafe_allow_html=True)
+    with copy_col:
+        st.markdown(
+            f"""
+            <div class="egg-copy">
+              <div class="stage-kicker">현재 추정 위치</div>
+              <h3>{html.escape(str(stage['name']))}</h3>
+              <p><b>{html.escape(str(stage['short']))}</b><br>{html.escape(str(stage['reason']))}</p>
+              <div class="egg-stats">
+                <div class="egg-stat"><span>상승·도취</span><strong>{_fmt_pct(float(stage['bull_ratio']))}</strong></div>
+                <div class="egg-stat"><span>하락·회의</span><strong>{_fmt_pct(float(stage['bear_ratio']))}</strong></div>
+                <div class="egg-stat"><span>최근 변화</span><strong>{float(stage['momentum']):+.2f}</strong></div>
+                <div class="egg-stat"><span>판정 확실성</span><strong>{_fmt_pct(float(stage['confidence']))}</strong></div>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    st.markdown(
+        '<div class="disclaimer-card">이 위치는 TXT의 투자 관련 발언 비중·최근 방향성 변화·도취/회의 단서를 합친 설명 가능한 심리 추정입니다. 실제 가격·거래량을 넣은 시장 국면 판정이나 매매 신호가 아닙니다.</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _page_header(eyebrow: str, title: str, subtitle: str) -> None:
@@ -429,6 +676,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     cols[5].metric("비꼼 의심", f"{overview['sarcasm_suspected']:,}")
 
     metrics = repository.daily_metrics(owner_id, source_id)
+    _render_investor_briefing(repository, owner_id, source_id, metrics)
     if not metrics:
         st.info("아직 분석 데이터가 없습니다. TXT 파일을 업로드해 주세요.")
         return
@@ -477,7 +725,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     else:
         kostolany = "방향성 혼합 구간"
 
-    st.subheader("세 관점의 교집합")
+    st.subheader("이론 교차 점검")
     c1, c2, c3 = st.columns(3)
     c1.metric("코스톨라니", kostolany)
     c2.metric("템플턴", templeton)

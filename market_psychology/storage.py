@@ -515,6 +515,164 @@ class SQLiteRepository:
             item["polarity"] = round(item["polarity"] / denominator, 4)
         return list(grouped.values())
 
+    def participant_profiles(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+        *,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Return three distinct, evidence-backed investor perspectives.
+
+        Selection deliberately favors contrasting direction scores rather than
+        simply picking the three most talkative participants. This keeps the
+        dashboard useful when a room contains a bullish anchor, a cautious
+        anchor, and a mixed/observing voice.
+        """
+
+        where = ["m.owner_id = ?", "a.is_relevant = 1", "a.is_bot = 0"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        predicate = " AND ".join(where)
+        summary_rows = self.connection.execute(
+            f"""
+            SELECT m.author_key, m.author_alias,
+                   COUNT(*) AS message_count,
+                   SUM(CASE WHEN a.stance IN ('bullish', 'euphoric') THEN 1 ELSE 0 END) AS bullish_count,
+                   SUM(CASE WHEN a.stance IN ('bearish', 'skeptical') THEN 1 ELSE 0 END) AS bearish_count,
+                   SUM(CASE WHEN a.stance IN ('mixed', 'neutral', 'hope') THEN 1 ELSE 0 END) AS mixed_count,
+                   AVG(a.polarity_score) AS avg_polarity,
+                   AVG(a.confidence) AS avg_confidence,
+                   COUNT(DISTINCT substr(m.event_at, 1, 10)) AS active_days,
+                   MAX(m.event_at) AS last_event_at
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE {predicate}
+            GROUP BY m.author_key, m.author_alias
+            ORDER BY message_count DESC
+            """,
+            args,
+        ).fetchall()
+        if not summary_rows:
+            return []
+
+        relevant_total = sum(int(row["message_count"] or 0) for row in summary_rows)
+        profiles: list[dict[str, Any]] = []
+        for summary in summary_rows:
+            author_key = str(summary["author_key"])
+            detail_rows = self.connection.execute(
+                f"""
+                SELECT m.event_at, m.text_redacted,
+                       a.forecast, a.position, a.emotion, a.target, a.horizon,
+                       a.stance, a.polarity_score, a.confidence,
+                       a.sarcasm_flag, a.rationale
+                FROM messages m
+                JOIN analyses a ON a.message_id = m.id
+                WHERE {predicate} AND m.author_key = ?
+                ORDER BY m.event_at DESC
+                LIMIT 120
+                """,
+                args + [author_key],
+            ).fetchall()
+            stance_counts = Counter(str(row["stance"]) for row in detail_rows)
+            position_counts = Counter(
+                str(row["position"])
+                for row in detail_rows
+                if str(row["position"]) not in {"unknown", ""}
+            )
+            target_counts = Counter(
+                str(row["target"])
+                for row in detail_rows
+                if str(row["target"]) not in {"general", ""}
+            )
+            horizon_counts = Counter(
+                str(row["horizon"])
+                for row in detail_rows
+                if str(row["horizon"]) not in {"unknown", ""}
+            )
+            emotion_counts = Counter(
+                str(row["emotion"])
+                for row in detail_rows
+                if str(row["emotion"]) not in {"unknown", ""}
+            )
+            evidence = [
+                {
+                    "event_at": str(row["event_at"]),
+                    "text": str(row["text_redacted"]),
+                    "stance": str(row["stance"]),
+                    "position": str(row["position"]),
+                    "confidence": round(float(row["confidence"] or 0), 3),
+                    "sarcasm_flag": bool(row["sarcasm_flag"]),
+                    "rationale": str(row["rationale"] or ""),
+                }
+                for row in detail_rows[:3]
+            ]
+            message_count = int(summary["message_count"] or 0)
+            bullish_count = int(summary["bullish_count"] or 0)
+            bearish_count = int(summary["bearish_count"] or 0)
+            profiles.append(
+                {
+                    "author_key": author_key,
+                    "author_alias": str(summary["author_alias"]),
+                    "message_count": message_count,
+                    "bullish_count": bullish_count,
+                    "bearish_count": bearish_count,
+                    "mixed_count": int(summary["mixed_count"] or 0),
+                    "directional_count": bullish_count + bearish_count,
+                    "direction_score": round(
+                        (bullish_count - bearish_count) / max(1, message_count), 4
+                    ),
+                    "avg_polarity": round(float(summary["avg_polarity"] or 0), 4),
+                    "avg_confidence": round(float(summary["avg_confidence"] or 0), 4),
+                    "active_days": int(summary["active_days"] or 0),
+                    "last_event_at": str(summary["last_event_at"] or ""),
+                    "stance_counts": dict(stance_counts),
+                    "position_counts": dict(position_counts),
+                    "target_counts": dict(target_counts),
+                    "horizon_counts": dict(horizon_counts),
+                    "emotion_counts": dict(emotion_counts),
+                    "latest": evidence[0] if evidence else {},
+                    "evidence": evidence,
+                }
+            )
+
+        used: set[str] = set()
+
+        def choose(sort_key: Any) -> dict[str, Any] | None:
+            for candidate in sorted(profiles, key=sort_key, reverse=True):
+                if candidate["author_key"] not in used:
+                    used.add(candidate["author_key"])
+                    return candidate
+            return None
+
+        selected: list[dict[str, Any]] = []
+        if profiles:
+            first = choose(
+                lambda item: (item["direction_score"], item["message_count"])
+            )
+            if first:
+                selected.append(first)
+            second = choose(
+                lambda item: (-item["direction_score"], item["message_count"])
+            )
+            if second:
+                selected.append(second)
+            third = choose(
+                lambda item: (-abs(item["direction_score"]), item["message_count"])
+            )
+            if third:
+                selected.append(third)
+
+        role_keys = ("optimistic_anchor", "cautious_anchor", "balanced_observer")
+        for index, profile in enumerate(selected[: max(1, limit)]):
+            profile["role"] = role_keys[index] if index < len(role_keys) else "observer"
+            profile["sample_share"] = round(
+                profile["message_count"] / max(1, relevant_total), 4
+            )
+        return selected[:limit]
+
     def recent_analyses(
         self,
         owner_id: str,
