@@ -108,9 +108,9 @@ def _inject_styles() -> None:
             border: 2px dashed #9fc0e8; border-radius: 18px; background: rgba(255,255,255,.72); padding: .35rem;
         }
         [data-testid="stFileUploader"] section { border: 0; background: transparent; }
-        [data-testid="stMetric"] { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 1rem 1rem .85rem; box-shadow: 0 8px 22px rgba(16,42,67,.045); }
-        [data-testid="stMetricLabel"] { color: var(--muted); }
-        [data-testid="stMetricValue"] { color: var(--ink); font-weight: 800; }
+        [data-testid="stMetric"] { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: .85rem .65rem .72rem; box-shadow: 0 8px 22px rgba(16,42,67,.045); min-width: 0; }
+        [data-testid="stMetricLabel"] { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+        [data-testid="stMetricValue"] { color: var(--ink); font-weight: 800; font-size: clamp(1.35rem, 2.5vw, 2.2rem); line-height: 1.12; white-space: nowrap; overflow: visible; text-overflow: clip; }
         .section-label { color: var(--ink); font-size: 1.05rem; font-weight: 800; margin: 1.5rem 0 .7rem; }
         .small-muted { color: var(--muted); font-size: .82rem; }
         .briefing-intro { color: var(--muted); margin: -.2rem 0 1rem; font-size: .92rem; }
