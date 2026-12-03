@@ -1,0 +1,962 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import secrets
+import sqlite3
+import uuid
+from collections import Counter, defaultdict
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from .analysis import analyze_message
+from .models import AnalysisResult, ParsedMessage
+from .privacy import (
+    message_content_key,
+    normalize_text,
+    pseudonymize_author,
+    redact_text,
+)
+
+
+UTC_NOW = lambda: datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class IngestResult:
+    upload_id: str
+    total_rows: int
+    inserted_rows: int
+    skipped_rows: int
+    new_message_rows: list[dict[str, Any]]
+    new_analysis_rows: list[dict[str, Any]]
+    upload_row: dict[str, Any]
+
+
+class SQLiteRepository:
+    """Persistent local store used directly or as a cache for Google Sheets."""
+
+    def __init__(
+        self,
+        db_path: str | Path = "data/market_psychology.db",
+        *,
+        pseudonym_secret: str | None = None,
+    ) -> None:
+        self.path = Path(db_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = sqlite3.connect(
+            str(self.path), check_same_thread=False, timeout=30
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA foreign_keys=ON")
+        self._init_schema()
+        self.pseudonym_secret = self._get_or_create_meta(
+            "pseudonym_secret", provided=pseudonym_secret
+        )
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def _init_schema(self) -> None:
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sources (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source_kind TEXT NOT NULL,
+                group_kind TEXT NOT NULL,
+                consent_confirmed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                UNIQUE(owner_id, name, source_kind, group_kind)
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                event_at TEXT NOT NULL,
+                author_alias TEXT NOT NULL,
+                author_key TEXT NOT NULL,
+                text_redacted TEXT NOT NULL,
+                raw_author TEXT,
+                raw_text TEXT,
+                content_key TEXT NOT NULL,
+                occurrence_index INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(source_id) REFERENCES sources(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_owner_source
+                ON messages(owner_id, source_id, event_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_content_key
+                ON messages(owner_id, source_id, content_key);
+
+            CREATE TABLE IF NOT EXISTS analyses (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL UNIQUE,
+                owner_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                forecast TEXT NOT NULL,
+                position TEXT NOT NULL,
+                emotion TEXT NOT NULL,
+                target TEXT NOT NULL,
+                horizon TEXT NOT NULL,
+                stance TEXT NOT NULL,
+                polarity_score REAL NOT NULL,
+                confidence REAL NOT NULL,
+                sarcasm_flag INTEGER NOT NULL,
+                sarcasm_confidence REAL NOT NULL,
+                is_relevant INTEGER NOT NULL,
+                is_bot INTEGER NOT NULL,
+                is_quote INTEGER NOT NULL,
+                expression_types TEXT NOT NULL,
+                rationale TEXT NOT NULL,
+                analyzer_version TEXT NOT NULL,
+                ai_reviewed INTEGER NOT NULL DEFAULT 0,
+                reviewed_at TEXT,
+                reviewed_by TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_analyses_owner_source
+                ON analyses(owner_id, source_id, stance);
+
+            CREATE TABLE IF NOT EXISTS uploads (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                file_hash TEXT,
+                total_rows INTEGER NOT NULL,
+                inserted_rows INTEGER NOT NULL,
+                skipped_rows INTEGER NOT NULL,
+                parser_version TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS corrections (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                before_json TEXT NOT NULL,
+                after_json TEXT NOT NULL,
+                reason TEXT,
+                created_at TEXT NOT NULL,
+                created_by TEXT,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                month_key TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                calls INTEGER NOT NULL DEFAULT 0,
+                estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(owner_id, month_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS legacy_baselines (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source_file TEXT,
+                payload_json TEXT NOT NULL,
+                imported_at TEXT NOT NULL
+            );
+            """
+        )
+        self.connection.commit()
+
+    def _get_or_create_meta(self, key: str, provided: str | None = None) -> str:
+        row = self.connection.execute(
+            "SELECT value FROM meta WHERE key = ?", (key,)
+        ).fetchone()
+        if row:
+            return str(row["value"])
+        value = provided or secrets.token_urlsafe(32)
+        self.connection.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?)", (key, value)
+        )
+        self.connection.commit()
+        return value
+
+    @staticmethod
+    def _row_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        return dict(row)
+
+    def ensure_source(
+        self,
+        owner_id: str,
+        name: str,
+        source_kind: str = "open_chat",
+        group_kind: str = "general",
+        consent_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        existing = self.connection.execute(
+            """
+            SELECT * FROM sources
+            WHERE owner_id = ? AND name = ? AND source_kind = ? AND group_kind = ?
+            """,
+            (owner_id, name.strip(), source_kind, group_kind),
+        ).fetchone()
+        if existing:
+            return self._row_dict(existing)
+        source_id = hashlib.sha256(
+            f"{owner_id}\x1f{name.strip()}\x1f{source_kind}\x1f{group_kind}".encode(
+                "utf-8"
+            )
+        ).hexdigest()[:24]
+        row = {
+            "id": source_id,
+            "owner_id": owner_id,
+            "name": name.strip(),
+            "source_kind": source_kind,
+            "group_kind": group_kind,
+            "consent_confirmed": int(consent_confirmed),
+            "created_at": UTC_NOW(),
+        }
+        self.connection.execute(
+            """
+            INSERT OR IGNORE INTO sources
+            (id, owner_id, name, source_kind, group_kind, consent_confirmed, created_at)
+            VALUES (:id, :owner_id, :name, :source_kind, :group_kind,
+                    :consent_confirmed, :created_at)
+            """,
+            row,
+        )
+        self.connection.commit()
+        return row
+
+    def list_sources(self, owner_id: str) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT * FROM sources WHERE owner_id = ? ORDER BY name, group_kind",
+            (owner_id,),
+        ).fetchall()
+        return [self._row_dict(row) for row in rows]
+
+    def ingest(
+        self,
+        owner_id: str,
+        source: dict[str, Any],
+        messages: Iterable[ParsedMessage],
+        *,
+        file_name: str = "manual",
+        file_hash: str | None = None,
+        store_original: bool = False,
+        parser_version: str = "kakao-2.0.0",
+    ) -> IngestResult:
+        parsed = list(messages)
+        upload_id = str(uuid.uuid4())
+        existing = self.connection.execute(
+            """
+            SELECT content_key, COUNT(*) AS count
+            FROM messages
+            WHERE owner_id = ? AND source_id = ?
+            GROUP BY content_key
+            """,
+            (owner_id, source["id"]),
+        ).fetchall()
+        existing_counts: Counter[str] = Counter(
+            {row["content_key"]: int(row["count"]) for row in existing}
+        )
+        upload_counts: Counter[str] = Counter()
+        new_message_rows: list[dict[str, Any]] = []
+        new_analysis_rows: list[dict[str, Any]] = []
+
+        with self.connection:
+            for message in parsed:
+                event_at = message.event_at.isoformat(sep=" ")
+                alias, participant_key = pseudonymize_author(
+                    message.author,
+                    self.pseudonym_secret,
+                    f"{owner_id}\x1f{source['id']}",
+                )
+                normalized = normalize_text(message.text)
+                key = message_content_key(event_at, participant_key, normalized)
+                upload_counts[key] += 1
+
+                # The occurrence number preserves two real identical messages in
+                # one export while suppressing a re-upload with the same count.
+                occurrence_index = upload_counts[key]
+                if existing_counts[key] >= occurrence_index:
+                    continue
+
+                message_id = str(uuid.uuid4())
+                message_row = {
+                    "id": message_id,
+                    "owner_id": owner_id,
+                    "source_id": source["id"],
+                    "event_at": event_at,
+                    "author_alias": alias,
+                    "author_key": participant_key,
+                    "text_redacted": redact_text(message.text),
+                    "raw_author": message.author if store_original else None,
+                    "raw_text": message.text if store_original else None,
+                    "content_key": key,
+                    "occurrence_index": occurrence_index,
+                    "created_at": UTC_NOW(),
+                }
+                self.connection.execute(
+                    """
+                    INSERT INTO messages
+                    (id, owner_id, source_id, event_at, author_alias, author_key,
+                     text_redacted, raw_author, raw_text, content_key,
+                     occurrence_index, created_at)
+                    VALUES (:id, :owner_id, :source_id, :event_at, :author_alias,
+                            :author_key, :text_redacted, :raw_author, :raw_text,
+                            :content_key, :occurrence_index, :created_at)
+                    """,
+                    message_row,
+                )
+                existing_counts[key] += 1
+                result = analyze_message(message, author=message.author)
+                analysis_row = self._analysis_row(
+                    result, message_id, owner_id, source["id"]
+                )
+                self.connection.execute(
+                    """
+                    INSERT INTO analyses
+                    (id, message_id, owner_id, source_id, forecast, position, emotion,
+                     target, horizon, stance, polarity_score, confidence,
+                     sarcasm_flag, sarcasm_confidence, is_relevant, is_bot,
+                     is_quote, expression_types, rationale, analyzer_version,
+                     ai_reviewed, reviewed_at, reviewed_by, created_at)
+                    VALUES (:id, :message_id, :owner_id, :source_id, :forecast,
+                            :position, :emotion, :target, :horizon, :stance,
+                            :polarity_score, :confidence, :sarcasm_flag,
+                            :sarcasm_confidence, :is_relevant, :is_bot, :is_quote,
+                            :expression_types, :rationale, :analyzer_version,
+                            :ai_reviewed, :reviewed_at, :reviewed_by, :created_at)
+                    """,
+                    analysis_row,
+                )
+                new_message_rows.append(message_row)
+                new_analysis_rows.append(analysis_row)
+
+        upload_row = {
+            "id": upload_id,
+            "owner_id": owner_id,
+            "source_id": source["id"],
+            "file_name": file_name,
+            "file_hash": file_hash,
+            "total_rows": len(parsed),
+            "inserted_rows": len(new_message_rows),
+            "skipped_rows": len(parsed) - len(new_message_rows),
+            "parser_version": parser_version,
+            "created_at": UTC_NOW(),
+        }
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO uploads
+                (id, owner_id, source_id, file_name, file_hash, total_rows,
+                 inserted_rows, skipped_rows, parser_version, created_at)
+                VALUES (:id, :owner_id, :source_id, :file_name, :file_hash,
+                        :total_rows, :inserted_rows, :skipped_rows,
+                        :parser_version, :created_at)
+                """,
+                upload_row,
+            )
+        return IngestResult(
+            upload_id=upload_id,
+            total_rows=len(parsed),
+            inserted_rows=len(new_message_rows),
+            skipped_rows=len(parsed) - len(new_message_rows),
+            new_message_rows=new_message_rows,
+            new_analysis_rows=new_analysis_rows,
+            upload_row=upload_row,
+        )
+
+    @staticmethod
+    def _analysis_row(
+        result: AnalysisResult,
+        message_id: str,
+        owner_id: str,
+        source_id: str,
+    ) -> dict[str, Any]:
+        return {
+            "id": str(uuid.uuid4()),
+            "message_id": message_id,
+            "owner_id": owner_id,
+            "source_id": source_id,
+            "forecast": result.forecast,
+            "position": result.position,
+            "emotion": result.emotion,
+            "target": result.target,
+            "horizon": result.horizon,
+            "stance": result.stance,
+            "polarity_score": result.polarity_score,
+            "confidence": result.confidence,
+            "sarcasm_flag": int(result.sarcasm_flag),
+            "sarcasm_confidence": result.sarcasm_confidence,
+            "is_relevant": int(result.is_relevant),
+            "is_bot": int(result.is_bot),
+            "is_quote": int(result.is_quote),
+            "expression_types": json.dumps(
+                result.expression_types, ensure_ascii=False
+            ),
+            "rationale": result.rationale,
+            "analyzer_version": result.analyzer_version,
+            "ai_reviewed": int(result.ai_reviewed),
+            "reviewed_at": None,
+            "reviewed_by": None,
+            "created_at": UTC_NOW(),
+        }
+
+    def overview(self, owner_id: str, source_id: str | None = None) -> dict[str, Any]:
+        where = "m.owner_id = ?"
+        args: list[Any] = [owner_id]
+        if source_id:
+            where += " AND m.source_id = ?"
+            args.append(source_id)
+        row = self.connection.execute(
+            f"""
+            SELECT
+              COUNT(*) AS messages,
+              SUM(CASE WHEN a.is_relevant = 1 AND a.is_bot = 0 THEN 1 ELSE 0 END) AS relevant,
+              SUM(CASE WHEN a.is_relevant = 1 AND a.is_bot = 0
+                       AND a.stance NOT IN ('unknown', 'neutral')
+                       THEN 1 ELSE 0 END) AS directional,
+              COUNT(DISTINCT m.author_key) AS participants,
+              COUNT(DISTINCT m.source_id) AS sources,
+              SUM(CASE WHEN a.sarcasm_flag = 1 AND a.is_bot = 0 THEN 1 ELSE 0 END) AS sarcasm_suspected,
+              SUM(CASE WHEN a.is_bot = 1 THEN 1 ELSE 0 END) AS bot_messages
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE {where}
+            """,
+            args,
+        ).fetchone()
+        data = dict(row) if row else {}
+        for key in (
+            "messages",
+            "relevant",
+            "directional",
+            "participants",
+            "sources",
+            "sarcasm_suspected",
+            "bot_messages",
+        ):
+            data[key] = int(data.get(key) or 0)
+        data["classification_rate"] = (
+            data["relevant"] / data["messages"] if data["messages"] else 0.0
+        )
+        data["directional_rate"] = (
+            data["directional"] / data["messages"] if data["messages"] else 0.0
+        )
+        return data
+
+    def daily_metrics(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+        source_kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where = ["m.owner_id = ?", "a.is_relevant = 1", "a.is_bot = 0"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        if source_kind:
+            where.append("s.source_kind = ?")
+            args.append(source_kind)
+        rows = self.connection.execute(
+            f"""
+            SELECT substr(m.event_at, 1, 10) AS day, a.stance,
+                   COUNT(*) AS count, AVG(a.confidence) AS confidence,
+                   AVG(a.polarity_score) AS polarity
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            JOIN sources s ON s.id = m.source_id
+            WHERE {' AND '.join(where)}
+            GROUP BY day, a.stance
+            ORDER BY day
+            """,
+            args,
+        ).fetchall()
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            day = str(row["day"])
+            item = grouped.setdefault(
+                day,
+                {
+                    "day": day,
+                    "bearish": 0,
+                    "skeptical": 0,
+                    "neutral": 0,
+                    "bullish": 0,
+                    "euphoric": 0,
+                    "mixed": 0,
+                    "hope": 0,
+                    "classified": 0,
+                    "confidence": 0.0,
+                    "polarity": 0.0,
+                },
+            )
+            stance = str(row["stance"])
+            count = int(row["count"])
+            item[stance] = item.get(stance, 0) + count
+            item["classified"] += count
+            item["confidence"] += float(row["confidence"] or 0) * count
+            item["polarity"] += float(row["polarity"] or 0) * count
+        for item in grouped.values():
+            denominator = item["classified"] or 1
+            item["confidence"] = round(item["confidence"] / denominator, 4)
+            item["polarity"] = round(item["polarity"] / denominator, 4)
+        return list(grouped.values())
+
+    def recent_analyses(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+        *,
+        limit: int = 200,
+        only_ambiguous: bool = False,
+    ) -> list[dict[str, Any]]:
+        where = ["m.owner_id = ?", "a.is_bot = 0"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        if only_ambiguous:
+            where.append(
+                "(a.confidence < 0.55 OR a.sarcasm_flag = 1 OR a.stance = 'mixed')"
+            )
+        rows = self.connection.execute(
+            f"""
+            SELECT m.id AS message_id, m.event_at, m.author_alias,
+                   m.raw_author, m.text_redacted, m.raw_text, m.source_id,
+                   a.forecast, a.position, a.emotion, a.target, a.horizon,
+                   a.stance, a.polarity_score, a.confidence,
+                   a.sarcasm_flag, a.sarcasm_confidence, a.is_relevant,
+                   a.is_bot, a.is_quote, a.expression_types, a.rationale,
+                   a.analyzer_version, a.ai_reviewed
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE {' AND '.join(where)}
+            ORDER BY m.event_at DESC
+            LIMIT ?
+            """,
+            args + [limit],
+        ).fetchall()
+        return [self._row_dict(row) for row in rows]
+
+    def participant_transitions(
+        self,
+        owner_id: str,
+        source_id: str | None,
+        baseline_start: str,
+        baseline_end: str,
+        current_start: str,
+        current_end: str,
+    ) -> dict[str, Any]:
+        where = ["m.owner_id = ?", "a.is_relevant = 1", "a.is_bot = 0"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        rows = self.connection.execute(
+            f"""
+            SELECT m.author_key, m.author_alias, m.event_at, a.stance,
+                   a.forecast, a.position, a.confidence
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE {' AND '.join(where)}
+            ORDER BY m.event_at
+            """,
+            args,
+        ).fetchall()
+        baseline: dict[str, dict[str, Any]] = {}
+        current: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            day = str(row["event_at"])[:10]
+            payload = {
+                "author_key": row["author_key"],
+                "author_alias": row["author_alias"],
+                "day": day,
+                "stance": row["stance"],
+                "forecast": row["forecast"],
+                "position": row["position"],
+                "confidence": float(row["confidence"] or 0),
+            }
+            if baseline_start <= day <= baseline_end:
+                baseline[row["author_key"]] = payload
+            if current_start <= day <= current_end:
+                current[row["author_key"]] = payload
+        baseline_directional = {
+            key: value
+            for key, value in baseline.items()
+            if value["stance"] in ("bearish", "skeptical")
+        }
+        reobserved = {
+            key: value for key, value in current.items() if key in baseline_directional
+        }
+        converted = {
+            key: value
+            for key, value in reobserved.items()
+            if value["stance"] in ("bullish", "euphoric")
+        }
+        rows_out: list[dict[str, Any]] = []
+        for key, value in baseline_directional.items():
+            latest = reobserved.get(key)
+            rows_out.append(
+                {
+                    "author_alias": value["author_alias"],
+                    "baseline_stance": value["stance"],
+                    "current_stance": latest["stance"] if latest else "미관측",
+                    "current_day": latest["day"] if latest else "",
+                    "converted": bool(latest and latest["stance"] in ("bullish", "euphoric")),
+                }
+            )
+        total = len(baseline_directional)
+        observed = len(reobserved)
+        return {
+            "baseline_count": total,
+            "reobserved_count": observed,
+            "unobserved_count": total - observed,
+            "converted_count": len(converted),
+            "conversion_rate_all": len(converted) / total if total else 0.0,
+            "conversion_rate_reobserved": len(converted) / observed if observed else 0.0,
+            "rows": rows_out,
+        }
+
+    def get_message(self, owner_id: str, message_id: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            """
+            SELECT m.*, a.* FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE m.owner_id = ? AND m.id = ?
+            """,
+            (owner_id, message_id),
+        ).fetchone()
+        return self._row_dict(row) if row else None
+
+    def update_analysis(
+        self,
+        owner_id: str,
+        message_id: str,
+        updates: dict[str, Any],
+        *,
+        reason: str = "",
+        reviewed_by: str = "manual",
+    ) -> bool:
+        allowed = {
+            "forecast",
+            "position",
+            "emotion",
+            "target",
+            "horizon",
+            "stance",
+            "polarity_score",
+            "confidence",
+            "sarcasm_flag",
+            "sarcasm_confidence",
+            "is_relevant",
+            "expression_types",
+            "rationale",
+            "analyzer_version",
+        }
+        clean = {key: value for key, value in updates.items() if key in allowed}
+        if not clean:
+            return False
+        before_row = self.connection.execute(
+            """
+            SELECT a.* FROM analyses a
+            JOIN messages m ON m.id = a.message_id
+            WHERE a.owner_id = ? AND a.message_id = ?
+            """,
+            (owner_id, message_id),
+        ).fetchone()
+        if not before_row:
+            return False
+        before = self._row_dict(before_row)
+        assignments = []
+        params: list[Any] = []
+        for key, value in clean.items():
+            if key == "expression_types" and isinstance(value, list):
+                value = json.dumps(value, ensure_ascii=False)
+            if isinstance(value, bool):
+                value = int(value)
+            assignments.append(f"{key} = ?")
+            params.append(value)
+        assignments.extend(["ai_reviewed = 1", "reviewed_at = ?", "reviewed_by = ?"])
+        params.extend([UTC_NOW(), reviewed_by, owner_id, message_id])
+        after_preview = dict(before)
+        after_preview.update(clean)
+        with self.connection:
+            self.connection.execute(
+                f"""
+                UPDATE analyses SET {', '.join(assignments)}
+                WHERE owner_id = ? AND message_id = ?
+                """,
+                params,
+            )
+            self.connection.execute(
+                """
+                INSERT INTO corrections
+                (id, owner_id, message_id, before_json, after_json, reason,
+                 created_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    owner_id,
+                    message_id,
+                    json.dumps(before, ensure_ascii=False, default=str),
+                    json.dumps(after_preview, ensure_ascii=False, default=str),
+                    reason,
+                    UTC_NOW(),
+                    reviewed_by,
+                ),
+            )
+        return True
+
+    def get_ai_usage(self, owner_id: str, month_key: str) -> dict[str, Any]:
+        row = self.connection.execute(
+            "SELECT * FROM ai_usage WHERE owner_id = ? AND month_key = ?",
+            (owner_id, month_key),
+        ).fetchone()
+        if not row:
+            return {
+                "month_key": month_key,
+                "owner_id": owner_id,
+                "calls": 0,
+                "estimated_cost_usd": 0.0,
+            }
+        return self._row_dict(row)
+
+    def increment_ai_usage(
+        self,
+        owner_id: str,
+        month_key: str,
+        *,
+        estimated_cost_usd: float = 0.0,
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO ai_usage(month_key, owner_id, calls,
+                                     estimated_cost_usd, updated_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(owner_id, month_key) DO UPDATE SET
+                  calls = calls + 1,
+                  estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
+                  updated_at = excluded.updated_at
+                """,
+                (month_key, owner_id, estimated_cost_usd, UTC_NOW()),
+            )
+
+    def save_legacy_baseline(
+        self,
+        owner_id: str,
+        payload: dict[str, Any],
+        *,
+        name: str = "V1 기준 데이터",
+        source_file: str = "",
+    ) -> dict[str, Any]:
+        row = {
+            "id": str(uuid.uuid4()),
+            "owner_id": owner_id,
+            "name": name,
+            "source_file": source_file,
+            "payload_json": json.dumps(payload, ensure_ascii=False, default=str),
+            "imported_at": UTC_NOW(),
+        }
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO legacy_baselines
+                (id, owner_id, name, source_file, payload_json, imported_at)
+                VALUES (:id, :owner_id, :name, :source_file,
+                        :payload_json, :imported_at)
+                """,
+                row,
+            )
+        return row
+
+    def all_rows(self, owner_id: str) -> dict[str, list[dict[str, Any]]]:
+        tables = (
+            "sources",
+            "messages",
+            "analyses",
+            "uploads",
+            "corrections",
+            "ai_usage",
+            "legacy_baselines",
+        )
+        result: dict[str, list[dict[str, Any]]] = {}
+        for table in tables:
+            rows = self.connection.execute(
+                f"SELECT * FROM {table} WHERE owner_id = ?", (owner_id,)
+            ).fetchall()
+            result[table] = [self._row_dict(row) for row in rows]
+        return result
+
+    def export_json(self, owner_id: str) -> str:
+        payload = {
+            "schema_version": 2,
+            "exported_at": UTC_NOW(),
+            "owner_id": owner_id,
+            "tables": self.all_rows(owner_id),
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+
+    def export_csv(self, owner_id: str) -> str:
+        rows = self.connection.execute(
+            """
+            SELECT m.event_at, s.name AS source_name, s.source_kind,
+                   s.group_kind, m.author_alias, m.text_redacted,
+                   a.forecast, a.position, a.emotion, a.target, a.horizon,
+                   a.stance, a.polarity_score, a.confidence,
+                   a.sarcasm_flag, a.is_relevant, a.rationale
+            FROM messages m
+            JOIN sources s ON s.id = m.source_id
+            JOIN analyses a ON a.message_id = m.id
+            WHERE m.owner_id = ?
+            ORDER BY m.event_at
+            """,
+            (owner_id,),
+        ).fetchall()
+        output = io.StringIO()
+        fieldnames = [
+            "event_at",
+            "source_name",
+            "source_kind",
+            "group_kind",
+            "author_alias",
+            "text_redacted",
+            "forecast",
+            "position",
+            "emotion",
+            "target",
+            "horizon",
+            "stance",
+            "polarity_score",
+            "confidence",
+            "sarcasm_flag",
+            "is_relevant",
+            "rationale",
+        ]
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows({key: row[key] for key in fieldnames} for row in rows)
+        return output.getvalue()
+
+    def restore_json(self, payload: dict[str, Any], owner_id: str) -> dict[str, int]:
+        tables = payload.get("tables", payload)
+        counts = {"sources": 0, "messages": 0, "analyses": 0, "uploads": 0}
+        source_rows = tables.get("sources", [])
+        with self.connection:
+            for row in source_rows:
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO sources
+                    (id, owner_id, name, source_kind, group_kind,
+                     consent_confirmed, created_at)
+                    VALUES (:id, :owner_id, :name, :source_kind, :group_kind,
+                            :consent_confirmed, :created_at)
+                    """,
+                    row,
+                )
+                counts["sources"] += 1
+
+            for row in tables.get("messages", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO messages
+                    (id, owner_id, source_id, event_at, author_alias, author_key,
+                     text_redacted, raw_author, raw_text, content_key,
+                     occurrence_index, created_at)
+                    VALUES (:id, :owner_id, :source_id, :event_at, :author_alias,
+                            :author_key, :text_redacted, :raw_author, :raw_text,
+                            :content_key, :occurrence_index, :created_at)
+                    """,
+                    row,
+                )
+                counts["messages"] += 1
+
+            for row in tables.get("analyses", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO analyses
+                    (id, message_id, owner_id, source_id, forecast, position,
+                     emotion, target, horizon, stance, polarity_score, confidence,
+                     sarcasm_flag, sarcasm_confidence, is_relevant, is_bot,
+                     is_quote, expression_types, rationale, analyzer_version,
+                     ai_reviewed, reviewed_at, reviewed_by, created_at)
+                    VALUES (:id, :message_id, :owner_id, :source_id, :forecast,
+                            :position, :emotion, :target, :horizon, :stance,
+                            :polarity_score, :confidence, :sarcasm_flag,
+                            :sarcasm_confidence, :is_relevant, :is_bot,
+                            :is_quote, :expression_types, :rationale,
+                            :analyzer_version, :ai_reviewed, :reviewed_at,
+                            :reviewed_by, :created_at)
+                    """,
+                    row,
+                )
+                counts["analyses"] += 1
+
+            for row in tables.get("uploads", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO uploads
+                    (id, owner_id, source_id, file_name, file_hash, total_rows,
+                     inserted_rows, skipped_rows, parser_version, created_at)
+                    VALUES (:id, :owner_id, :source_id, :file_name, :file_hash,
+                            :total_rows, :inserted_rows, :skipped_rows,
+                            :parser_version, :created_at)
+                    """,
+                    row,
+                )
+                counts["uploads"] += 1
+            for row in tables.get("ai_usage", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT INTO ai_usage
+                    (month_key, owner_id, calls, estimated_cost_usd, updated_at)
+                    VALUES (:month_key, :owner_id, :calls,
+                            :estimated_cost_usd, :updated_at)
+                    ON CONFLICT(owner_id, month_key) DO UPDATE SET
+                      calls = excluded.calls,
+                      estimated_cost_usd = excluded.estimated_cost_usd,
+                      updated_at = excluded.updated_at
+                    """,
+                    row,
+                )
+            for row in tables.get("legacy_baselines", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO legacy_baselines
+                    (id, owner_id, name, source_file, payload_json, imported_at)
+                    VALUES (:id, :owner_id, :name, :source_file,
+                            :payload_json, :imported_at)
+                    """,
+                    row,
+                )
+        return counts
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()

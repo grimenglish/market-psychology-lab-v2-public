@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+.uv-cache/
+data/
+.streamlit/secrets.toml
+*.db
+*.db-shm
+*.db-wal
+*.log
