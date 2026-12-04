@@ -1,4 +1,5 @@
 from market_psychology.briefing import (
+    build_theory_history,
     build_participant_profiles,
     infer_intersection_state,
     infer_kostolany_stage,
@@ -50,6 +51,38 @@ def test_intersection_state_exposes_a1_when_expectation_leads_confidence():
     assert state["templeton_stage"] == "회의"
     assert state["marks_stage"] == "중립·균형"
     assert state["axes"]["kostolany"].startswith("K2")
+
+
+def test_theory_history_keeps_dates_and_three_lens_positions():
+    metrics = [
+        {
+            "day": "2026-11-25",
+            "classified": 20,
+            "bullish": 3,
+            "euphoric": 0,
+            "bearish": 10,
+            "skeptical": 4,
+            "polarity": -0.35,
+            "confidence": 0.62,
+        },
+        {
+            "day": "2026-12-04",
+            "classified": 30,
+            "bullish": 15,
+            "euphoric": 2,
+            "bearish": 4,
+            "skeptical": 2,
+            "polarity": 0.25,
+            "confidence": 0.71,
+        },
+    ]
+
+    history = build_theory_history(metrics)
+
+    assert [row["day"] for row in history] == ["2026-11-25", "2026-12-04"]
+    assert history[0]["marks_code"] == "H-"
+    assert history[1]["templeton_code"] in {"T1", "T2"}
+    assert "kostolany_index" in history[1]
 
 
 def test_profile_builder_supports_cached_recent_analysis_rows():

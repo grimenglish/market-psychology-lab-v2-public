@@ -403,3 +403,68 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
             "marks": f"{marks_code} · {marks_stage}",
         },
     }
+
+
+def _daily_direction_score(row: dict[str, Any]) -> float:
+    classified = int(row.get("classified", 0) or 0)
+    if not classified:
+        return 0.0
+    bullish = int(row.get("bullish", 0) or 0) + int(row.get("euphoric", 0) or 0)
+    bearish = int(row.get("bearish", 0) or 0) + int(row.get("skeptical", 0) or 0)
+    return round((bullish - bearish) / classified, 4)
+
+
+def build_theory_history(
+    metrics: list[dict[str, Any]],
+    *,
+    limit: int = 45,
+) -> list[dict[str, Any]]:
+    """Build date-by-date positions for the three explainable theory views.
+
+    Each day is evaluated with the same rules used for the current dashboard
+    using only messages observed up to that day. This makes the final point
+    exactly match the current dashboard while keeping the trajectory free of
+    future-information leakage. It is deliberately a chat-sample trajectory,
+    not a price or trading signal.
+    """
+
+    ordered = sorted(
+        [row for row in metrics if str(row.get("day", ""))],
+        key=lambda row: str(row.get("day", "")),
+    )
+    if not ordered:
+        return []
+
+    history: list[dict[str, Any]] = []
+    for index, row in enumerate(ordered):
+        window = ordered[: index + 1]
+        stage = infer_kostolany_stage(window)
+        state = infer_intersection_state(stage)
+        history.append(
+            {
+                "day": str(row.get("day", "")),
+                "direction_score": _daily_direction_score(row),
+                "polarity": round(float(row.get("polarity", 0.0) or 0.0), 4),
+                "confidence": round(float(row.get("confidence", 0.0) or 0.0), 4),
+                "sample_size": int(row.get("classified", 0) or 0),
+                "kostolany_index": int(stage.get("index", 1) or 1),
+                "kostolany_name": str(stage.get("name", "미관측")),
+                "kostolany_short": str(stage.get("short", "미관측")),
+                "templeton_stage": str(state.get("templeton_stage", "회의")),
+                "templeton_code": str(
+                    {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}.get(
+                        str(state.get("templeton_stage", "회의")), "T1"
+                    )
+                ),
+                "marks_pendulum": float(state.get("pendulum", 0.0) or 0.0),
+                "marks_stage": str(state.get("marks_stage", "중립·균형")),
+                "marks_code": "H+"
+                if float(state.get("pendulum", 0.0) or 0.0) >= 12
+                else "H-"
+                if float(state.get("pendulum", 0.0) or 0.0) <= -12
+                else "H0",
+                "intersection_code": str(state.get("code", "M0")),
+            }
+        )
+
+    return history[-limit:] if limit > 0 else history
