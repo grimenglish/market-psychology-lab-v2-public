@@ -86,6 +86,7 @@ class SQLiteRepository:
                 id TEXT PRIMARY KEY,
                 owner_id TEXT NOT NULL,
                 source_id TEXT NOT NULL,
+                upload_id TEXT,
                 event_at TEXT NOT NULL,
                 author_alias TEXT NOT NULL,
                 author_key TEXT NOT NULL,
@@ -142,7 +143,10 @@ class SQLiteRepository:
                 inserted_rows INTEGER NOT NULL,
                 skipped_rows INTEGER NOT NULL,
                 parser_version TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                chat_start TEXT,
+                chat_end TEXT,
+                store_original INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS corrections (
@@ -174,9 +178,49 @@ class SQLiteRepository:
                 payload_json TEXT NOT NULL,
                 imported_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS deletion_log (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                requested_at TEXT NOT NULL,
+                criterion TEXT NOT NULL,
+                start_date TEXT,
+                end_date TEXT,
+                source_id TEXT,
+                upload_id TEXT,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                analysis_count INTEGER NOT NULL DEFAULT 0,
+                correction_count INTEGER NOT NULL DEFAULT 0,
+                upload_count INTEGER NOT NULL DEFAULT 0,
+                remove_upload_logs INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                completed_at TEXT,
+                error TEXT
+            );
             """
         )
+        # Older local databases need these columns without losing their data.
+        self._ensure_column("messages", "upload_id", "TEXT")
+        self._ensure_column("uploads", "chat_start", "TEXT")
+        self._ensure_column("uploads", "chat_end", "TEXT")
+        self._ensure_column(
+            "uploads", "store_original", "INTEGER NOT NULL DEFAULT 0"
+        )
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_upload "
+            "ON messages(owner_id, upload_id)"
+        )
         self.connection.commit()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        columns = {
+            str(row[1])
+            for row in self.connection.execute(f"PRAGMA table_info({table})")
+        }
+        if column not in columns:
+            self.connection.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            )
 
     def _get_or_create_meta(self, key: str, provided: str | None = None) -> str:
         row = self.connection.execute(
@@ -245,6 +289,31 @@ class SQLiteRepository:
         ).fetchall()
         return [self._row_dict(row) for row in rows]
 
+    def list_uploads(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where = ["u.owner_id = ?"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("u.source_id = ?")
+            args.append(source_id)
+        rows = self.connection.execute(
+            f"""
+            SELECT u.*, s.name AS source_name, s.source_kind, s.group_kind,
+                   COUNT(m.id) AS linked_message_count
+            FROM uploads u
+            LEFT JOIN sources s ON s.id = u.source_id
+            LEFT JOIN messages m ON m.upload_id = u.id
+            WHERE {' AND '.join(where)}
+            GROUP BY u.id
+            ORDER BY u.created_at DESC
+            """,
+            args,
+        ).fetchall()
+        return [self._row_dict(row) for row in rows]
+
     def ingest(
         self,
         owner_id: str,
@@ -258,6 +327,17 @@ class SQLiteRepository:
     ) -> IngestResult:
         parsed = list(messages)
         upload_id = str(uuid.uuid4())
+        stored_at = UTC_NOW()
+        chat_start = (
+            min(message.event_at for message in parsed).isoformat(sep=" ")
+            if parsed
+            else None
+        )
+        chat_end = (
+            max(message.event_at for message in parsed).isoformat(sep=" ")
+            if parsed
+            else None
+        )
         existing = self.connection.execute(
             """
             SELECT content_key, COUNT(*) AS count
@@ -297,6 +377,7 @@ class SQLiteRepository:
                     "id": message_id,
                     "owner_id": owner_id,
                     "source_id": source["id"],
+                    "upload_id": upload_id,
                     "event_at": event_at,
                     "author_alias": alias,
                     "author_key": participant_key,
@@ -305,15 +386,15 @@ class SQLiteRepository:
                     "raw_text": message.text if store_original else None,
                     "content_key": key,
                     "occurrence_index": occurrence_index,
-                    "created_at": UTC_NOW(),
+                    "created_at": stored_at,
                 }
                 self.connection.execute(
                     """
                     INSERT INTO messages
-                    (id, owner_id, source_id, event_at, author_alias, author_key,
+                    (id, owner_id, source_id, upload_id, event_at, author_alias, author_key,
                      text_redacted, raw_author, raw_text, content_key,
                      occurrence_index, created_at)
-                    VALUES (:id, :owner_id, :source_id, :event_at, :author_alias,
+                    VALUES (:id, :owner_id, :source_id, :upload_id, :event_at, :author_alias,
                             :author_key, :text_redacted, :raw_author, :raw_text,
                             :content_key, :occurrence_index, :created_at)
                     """,
@@ -354,17 +435,22 @@ class SQLiteRepository:
             "inserted_rows": len(new_message_rows),
             "skipped_rows": len(parsed) - len(new_message_rows),
             "parser_version": parser_version,
-            "created_at": UTC_NOW(),
+            "created_at": stored_at,
+            "chat_start": chat_start,
+            "chat_end": chat_end,
+            "store_original": int(store_original),
         }
         with self.connection:
             self.connection.execute(
                 """
                 INSERT INTO uploads
                 (id, owner_id, source_id, file_name, file_hash, total_rows,
-                 inserted_rows, skipped_rows, parser_version, created_at)
+                 inserted_rows, skipped_rows, parser_version, created_at,
+                 chat_start, chat_end, store_original)
                 VALUES (:id, :owner_id, :source_id, :file_name, :file_hash,
                         :total_rows, :inserted_rows, :skipped_rows,
-                        :parser_version, :created_at)
+                        :parser_version, :created_at, :chat_start, :chat_end,
+                        :store_original)
                 """,
                 upload_row,
             )
@@ -377,6 +463,229 @@ class SQLiteRepository:
             new_analysis_rows=new_analysis_rows,
             upload_row=upload_row,
         )
+
+    @staticmethod
+    def _append_date_filters(
+        where: list[str],
+        args: list[Any],
+        field: str,
+        start_date: str | None,
+        end_date: str | None,
+    ) -> None:
+        if start_date:
+            where.append(f"substr({field}, 1, 10) >= ?")
+            args.append(start_date)
+        if end_date:
+            where.append(f"substr({field}, 1, 10) <= ?")
+            args.append(end_date)
+
+    def preview_delete(
+        self,
+        owner_id: str,
+        *,
+        criterion: str = "stored",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        source_id: str | None = None,
+        upload_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a deletion plan without changing any data."""
+
+        if criterion not in {"stored", "event", "upload"}:
+            raise ValueError("criterion must be stored, event, or upload")
+        where = ["m.owner_id = ?"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        if criterion == "upload":
+            if not upload_id:
+                raise ValueError("upload_id is required for upload deletion")
+            where.append("m.upload_id = ?")
+            args.append(upload_id)
+        else:
+            field = "m.event_at" if criterion == "event" else "m.created_at"
+            self._append_date_filters(where, args, field, start_date, end_date)
+
+        message_rows = self.connection.execute(
+            f"SELECT m.id FROM messages m WHERE {' AND '.join(where)}", args
+        ).fetchall()
+        message_ids = [str(row["id"]) for row in message_rows]
+        analysis_count = 0
+        correction_count = 0
+        if message_ids:
+            placeholders = ",".join("?" for _ in message_ids)
+            analysis_count = int(
+                self.connection.execute(
+                    f"SELECT COUNT(*) FROM analyses WHERE owner_id = ? "
+                    f"AND message_id IN ({placeholders})",
+                    [owner_id, *message_ids],
+                ).fetchone()[0]
+            )
+            correction_count = int(
+                self.connection.execute(
+                    f"SELECT COUNT(*) FROM corrections WHERE owner_id = ? "
+                    f"AND message_id IN ({placeholders})",
+                    [owner_id, *message_ids],
+                ).fetchone()[0]
+            )
+
+        upload_where = ["owner_id = ?"]
+        upload_args: list[Any] = [owner_id]
+        if source_id:
+            upload_where.append("source_id = ?")
+            upload_args.append(source_id)
+        if upload_id:
+            upload_where.append("id = ?")
+            upload_args.append(upload_id)
+        elif criterion == "event":
+            if start_date:
+                upload_where.append(
+                    "(chat_end IS NULL OR substr(chat_end, 1, 10) >= ?)"
+                )
+                upload_args.append(start_date)
+            if end_date:
+                upload_where.append(
+                    "(chat_start IS NULL OR substr(chat_start, 1, 10) <= ?)"
+                )
+                upload_args.append(end_date)
+        else:
+            self._append_date_filters(
+                upload_where, upload_args, "created_at", start_date, end_date
+            )
+        upload_rows = self.connection.execute(
+            f"SELECT id FROM uploads WHERE {' AND '.join(upload_where)}", upload_args
+        ).fetchall()
+        upload_ids = [str(row["id"]) for row in upload_rows]
+        return {
+            "owner_id": owner_id,
+            "criterion": criterion,
+            "start_date": start_date,
+            "end_date": end_date,
+            "source_id": source_id,
+            "upload_id": upload_id,
+            "message_ids": message_ids,
+            "upload_ids": upload_ids,
+            "message_count": len(message_ids),
+            "analysis_count": analysis_count,
+            "correction_count": correction_count,
+            "upload_count": len(upload_ids),
+        }
+
+    def record_deletion_log(
+        self,
+        owner_id: str,
+        plan: dict[str, Any],
+        *,
+        message_count: int,
+        analysis_count: int,
+        correction_count: int,
+        upload_count: int,
+        remove_upload_logs: bool,
+        status: str = "completed",
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        row = {
+            "id": str(uuid.uuid4()),
+            "owner_id": owner_id,
+            "requested_at": UTC_NOW(),
+            "criterion": str(plan.get("criterion", "")),
+            "start_date": plan.get("start_date"),
+            "end_date": plan.get("end_date"),
+            "source_id": plan.get("source_id"),
+            "upload_id": plan.get("upload_id"),
+            "message_count": int(message_count),
+            "analysis_count": int(analysis_count),
+            "correction_count": int(correction_count),
+            "upload_count": int(upload_count),
+            "remove_upload_logs": int(remove_upload_logs),
+            "status": status,
+            "completed_at": UTC_NOW() if status == "completed" else None,
+            "error": error,
+        }
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO deletion_log
+                (id, owner_id, requested_at, criterion, start_date, end_date,
+                 source_id, upload_id, message_count, analysis_count,
+                 correction_count, upload_count, remove_upload_logs, status,
+                 completed_at, error)
+                VALUES (:id, :owner_id, :requested_at, :criterion, :start_date,
+                        :end_date, :source_id, :upload_id, :message_count,
+                        :analysis_count, :correction_count, :upload_count,
+                        :remove_upload_logs, :status, :completed_at, :error)
+                """,
+                row,
+            )
+        return row
+
+    def delete_by_plan(
+        self,
+        owner_id: str,
+        plan: dict[str, Any],
+        *,
+        remove_upload_logs: bool = False,
+    ) -> dict[str, Any]:
+        message_ids = [str(value) for value in plan.get("message_ids", [])]
+        upload_ids = [str(value) for value in plan.get("upload_ids", [])]
+        analysis_count = 0
+        correction_count = 0
+        with self.connection:
+            if message_ids:
+                placeholders = ",".join("?" for _ in message_ids)
+                analysis_count = int(
+                    self.connection.execute(
+                        f"SELECT COUNT(*) FROM analyses WHERE owner_id = ? "
+                        f"AND message_id IN ({placeholders})",
+                        [owner_id, *message_ids],
+                    ).fetchone()[0]
+                )
+                correction_count = int(
+                    self.connection.execute(
+                        f"SELECT COUNT(*) FROM corrections WHERE owner_id = ? "
+                        f"AND message_id IN ({placeholders})",
+                        [owner_id, *message_ids],
+                    ).fetchone()[0]
+                )
+                self.connection.execute(
+                    f"DELETE FROM messages WHERE owner_id = ? "
+                    f"AND id IN ({placeholders})",
+                    [owner_id, *message_ids],
+                )
+            if remove_upload_logs and upload_ids:
+                placeholders = ",".join("?" for _ in upload_ids)
+                self.connection.execute(
+                    f"DELETE FROM uploads WHERE owner_id = ? "
+                    f"AND id IN ({placeholders})",
+                    [owner_id, *upload_ids],
+                )
+        log = self.record_deletion_log(
+            owner_id,
+            plan,
+            message_count=len(message_ids),
+            analysis_count=analysis_count,
+            correction_count=correction_count,
+            upload_count=len(upload_ids) if remove_upload_logs else 0,
+            remove_upload_logs=remove_upload_logs,
+        )
+        return {
+            **plan,
+            "analysis_count": analysis_count,
+            "correction_count": correction_count,
+            "deleted_upload_count": len(upload_ids) if remove_upload_logs else 0,
+            "deletion_log": log,
+        }
+
+    def list_deletion_logs(
+        self, owner_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT * FROM deletion_log WHERE owner_id = ? "
+            "ORDER BY requested_at DESC LIMIT ?",
+            (owner_id, limit),
+        ).fetchall()
+        return [self._row_dict(row) for row in rows]
 
     @staticmethod
     def _analysis_row(
@@ -929,6 +1238,7 @@ class SQLiteRepository:
             "corrections",
             "ai_usage",
             "legacy_baselines",
+            "deletion_log",
         )
         result: dict[str, list[dict[str, Any]]] = {}
         for table in tables:
@@ -1011,13 +1321,17 @@ class SQLiteRepository:
             for row in tables.get("messages", []):
                 if row.get("owner_id") != owner_id:
                     continue
+                row = {
+                    "upload_id": None,
+                    **row,
+                }
                 self.connection.execute(
                     """
                     INSERT OR IGNORE INTO messages
-                    (id, owner_id, source_id, event_at, author_alias, author_key,
+                    (id, owner_id, source_id, upload_id, event_at, author_alias, author_key,
                      text_redacted, raw_author, raw_text, content_key,
                      occurrence_index, created_at)
-                    VALUES (:id, :owner_id, :source_id, :event_at, :author_alias,
+                    VALUES (:id, :owner_id, :source_id, :upload_id, :event_at, :author_alias,
                             :author_key, :text_redacted, :raw_author, :raw_text,
                             :content_key, :occurrence_index, :created_at)
                     """,
@@ -1048,17 +1362,39 @@ class SQLiteRepository:
                 )
                 counts["analyses"] += 1
 
-            for row in tables.get("uploads", []):
+            for row in tables.get("corrections", []):
                 if row.get("owner_id") != owner_id:
                     continue
                 self.connection.execute(
                     """
+                    INSERT OR IGNORE INTO corrections
+                    (id, owner_id, message_id, before_json, after_json, reason,
+                     created_at, created_by)
+                    VALUES (:id, :owner_id, :message_id, :before_json,
+                            :after_json, :reason, :created_at, :created_by)
+                    """,
+                    row,
+                )
+
+            for row in tables.get("uploads", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                row = {
+                    "chat_start": None,
+                    "chat_end": None,
+                    "store_original": 0,
+                    **row,
+                }
+                self.connection.execute(
+                    """
                     INSERT OR IGNORE INTO uploads
                     (id, owner_id, source_id, file_name, file_hash, total_rows,
-                     inserted_rows, skipped_rows, parser_version, created_at)
+                     inserted_rows, skipped_rows, parser_version, created_at,
+                     chat_start, chat_end, store_original)
                     VALUES (:id, :owner_id, :source_id, :file_name, :file_hash,
                             :total_rows, :inserted_rows, :skipped_rows,
-                            :parser_version, :created_at)
+                            :parser_version, :created_at, :chat_start, :chat_end,
+                            :store_original)
                     """,
                     row,
                 )
@@ -1088,6 +1424,23 @@ class SQLiteRepository:
                     (id, owner_id, name, source_file, payload_json, imported_at)
                     VALUES (:id, :owner_id, :name, :source_file,
                             :payload_json, :imported_at)
+                    """,
+                    row,
+                )
+            for row in tables.get("deletion_log", []):
+                if row.get("owner_id") != owner_id:
+                    continue
+                self.connection.execute(
+                    """
+                    INSERT OR IGNORE INTO deletion_log
+                    (id, owner_id, requested_at, criterion, start_date, end_date,
+                     source_id, upload_id, message_count, analysis_count,
+                     correction_count, upload_count, remove_upload_logs, status,
+                     completed_at, error)
+                    VALUES (:id, :owner_id, :requested_at, :criterion, :start_date,
+                            :end_date, :source_id, :upload_id, :message_count,
+                            :analysis_count, :correction_count, :upload_count,
+                            :remove_upload_logs, :status, :completed_at, :error)
                     """,
                     row,
                 )

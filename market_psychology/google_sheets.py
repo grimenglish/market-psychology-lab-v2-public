@@ -30,6 +30,7 @@ SHEET_HEADERS: dict[str, list[str]] = {
         "content_key",
         "occurrence_index",
         "created_at",
+        "upload_id",
     ],
     "Analyses": [
         "id",
@@ -68,6 +69,9 @@ SHEET_HEADERS: dict[str, list[str]] = {
         "skipped_rows",
         "parser_version",
         "created_at",
+        "chat_start",
+        "chat_end",
+        "store_original",
     ],
     "Corrections": [
         "id",
@@ -85,6 +89,24 @@ SHEET_HEADERS: dict[str, list[str]] = {
         "calls",
         "estimated_cost_usd",
         "updated_at",
+    ],
+    "Deletion_Log": [
+        "id",
+        "owner_id",
+        "requested_at",
+        "criterion",
+        "start_date",
+        "end_date",
+        "source_id",
+        "upload_id",
+        "message_count",
+        "analysis_count",
+        "correction_count",
+        "upload_count",
+        "remove_upload_logs",
+        "status",
+        "completed_at",
+        "error",
     ],
 }
 
@@ -197,6 +219,61 @@ class GoogleSheetsClient:
                 insert_data_option="INSERT_ROWS",
             )
 
+    def delete_records(
+        self,
+        name: str,
+        keys: set[str] | list[str],
+        *,
+        key_field: str = "id",
+    ) -> int:
+        """Delete matching data rows in contiguous Google Sheets batches."""
+
+        target = {str(value) for value in keys if str(value)}
+        if not target:
+            return 0
+        sheet = self.worksheet(name)
+        values = sheet.get_all_values()
+        if not values:
+            return 0
+        headers = values[0]
+        if key_field not in headers:
+            return 0
+        key_index = headers.index(key_field)
+        row_numbers = [
+            index
+            for index, row in enumerate(values[1:], start=2)
+            if key_index < len(row) and str(row[key_index]) in target
+        ]
+        if not row_numbers:
+            return 0
+
+        # Sheets expects zero-based, end-exclusive row ranges. Grouping rows
+        # keeps a bulk delete to one request even for the large message tab.
+        groups: list[tuple[int, int]] = []
+        start = previous = row_numbers[0]
+        for row_number in row_numbers[1:]:
+            if row_number == previous + 1:
+                previous = row_number
+                continue
+            groups.append((start, previous))
+            start = previous = row_number
+        groups.append((start, previous))
+        requests = [
+            {
+                "deleteDimension": {
+                    "range": {
+                        "sheetId": sheet.id,
+                        "dimension": "ROWS",
+                        "startIndex": start - 1,
+                        "endIndex": end,
+                    }
+                }
+            }
+            for start, end in reversed(groups)
+        ]
+        self.spreadsheet.batch_update({"requests": requests})
+        return len(row_numbers)
+
     def upsert_record(
         self,
         name: str,
@@ -251,6 +328,8 @@ def _coerce_row(name: str, row: dict[str, Any]) -> dict[str, Any]:
         "is_quote",
         "ai_reviewed",
         "calls",
+        "store_original",
+        "remove_upload_logs",
     }
     float_fields = {"polarity_score", "confidence", "sarcasm_confidence", "estimated_cost_usd"}
     result = dict(row)
@@ -331,9 +410,17 @@ class GoogleSheetsRepository:
                     _coerce_row("Uploads", row)
                     for row in self.client.read_records("Uploads")
                 ],
+                "corrections": [
+                    _coerce_row("Corrections", row)
+                    for row in self.client.read_records("Corrections")
+                ],
                 "ai_usage": [
                     _coerce_row("AI_Usage", row)
                     for row in self.client.read_records("AI_Usage")
+                ],
+                "deletion_log": [
+                    _coerce_row("Deletion_Log", row)
+                    for row in self.client.read_records("Deletion_Log")
                 ],
             }
             self.local.restore_json({"tables": tables}, self.owner_id)
@@ -351,6 +438,7 @@ class GoogleSheetsRepository:
                 ("uploads", "Uploads"),
                 ("corrections", "Corrections"),
                 ("ai_usage", "AI_Usage"),
+                ("deletion_log", "Deletion_Log"),
             ):
                 remote_rows = self.client.read_records(tab_name)
                 id_field = "month_key" if table == "ai_usage" else "id"
@@ -396,6 +484,42 @@ class GoogleSheetsRepository:
             # Local data remains available and can be retried from settings.
             self.last_error = f"Google Sheets 기록 실패: {exc}"
         return result
+
+    def delete_by_plan(
+        self,
+        owner_id: str,
+        plan: dict[str, Any],
+        *,
+        remove_upload_logs: bool = False,
+    ) -> dict[str, Any]:
+        """Delete remote rows first, then commit the same deletion locally."""
+
+        if owner_id != self.owner_id:
+            raise PermissionError("삭제 요청의 owner_id가 현재 사용자와 다릅니다.")
+        message_ids = {str(value) for value in plan.get("message_ids", [])}
+        upload_ids = {str(value) for value in plan.get("upload_ids", [])}
+        try:
+            # Delete dependent rows before messages so the remote operation
+            # mirrors SQLite's ON DELETE CASCADE behavior.
+            self.client.delete_records(
+                "Corrections", message_ids, key_field="message_id"
+            )
+            self.client.delete_records("Analyses", message_ids, key_field="message_id")
+            self.client.delete_records("Messages", message_ids, key_field="id")
+            if remove_upload_logs:
+                self.client.delete_records("Uploads", upload_ids, key_field="id")
+
+            result = self.local.delete_by_plan(
+                owner_id,
+                plan,
+                remove_upload_logs=remove_upload_logs,
+            )
+            self.client.append_records("Deletion_Log", [result["deletion_log"]])
+            self.last_error = None
+            return result
+        except Exception as exc:
+            self.last_error = f"Google Sheets 삭제 실패: {exc}"
+            raise RuntimeError(self.last_error) from exc
 
     def increment_ai_usage(
         self,

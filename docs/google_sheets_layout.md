@@ -21,3 +21,11 @@ text_redacted는 URL, 이메일, 전화번호, 장번호를 마스킹한 문자�
 ## 복구
 
 JSON 백업은 schema_version 2와 tables 객체를 포함합니다. V1 JSON이 이 구조가 아니면 버리지 않고 legacy_baselines에 원본 JSON을 저장해 후속 매핑이 가능하도록 합니다.
+
+## 보관·삭제 정책
+
+Uploads.created_at은 앱에 처음 저장한 시각이고, chat_start·chat_end는 TXT 안의 대화 기간입니다. Messages.created_at은 해당 발언이 처음 저장된 시각이며, 새로 저장되는 메시지는 Messages.upload_id로 최초 업로드와 연결됩니다. 기존 버전에서 저장된 메시지는 upload_id가 비어 있을 수 있으므로 저장일 또는 대화일 기준 삭제를 사용합니다.
+
+앱의 데이터 관리 화면은 저장일 기준, 대화 발생일 기준, 업로드 하나 기준의 삭제 미리보기를 제공합니다. 확인 후 Messages와 연결된 Analyses·Corrections를 Google Sheets와 로컬 캐시에서 함께 삭제합니다. 업로드 이력은 기본적으로 삭제 감사용으로 남기며, 사용자가 별도로 선택하면 Uploads 행도 삭제합니다. 삭제 결과는 Deletion_Log에 기록하고 원문 텍스트는 로그에 남기지 않습니다.
+
+Google Sheets 원격 삭제가 실패하면 로컬 캐시를 먼저 지우지 않고 연결 오류로 표시합니다. 자동 삭제는 기본 비활성화이며, 오래된 데이터는 화면에서 정리 후보로만 표시합니다.

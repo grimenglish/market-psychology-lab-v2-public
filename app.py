@@ -4,8 +4,9 @@ import hashlib
 import html
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -238,7 +239,7 @@ def get_repository(
     credentials_json: str,
     db_path: str,
     pseudonym_secret: str,
-    repository_version: str = "investor-briefing-1",
+    repository_version: str = "retention-delete-1",
 ) -> Any:
     credentials: dict[str, Any] | str = (
         json.loads(credentials_json) if credentials_json.startswith("{") else credentials_json
@@ -290,7 +291,7 @@ def _get_context() -> tuple[Any, str]:
         credentials_json,
         db_path,
         pseudonym_secret,
-        repository_version="investor-briefing-2",
+        repository_version="retention-delete-1",
     )
     if not _repository_connection_alive(repository):
         # Streamlit may retain a resource whose sqlite connection was closed
@@ -303,7 +304,7 @@ def _get_context() -> tuple[Any, str]:
             credentials_json,
             db_path,
             pseudonym_secret,
-            repository_version="investor-briefing-2-reconnected",
+            repository_version="retention-delete-1-reconnected",
         )
     return repository, owner_id
 
@@ -351,6 +352,30 @@ def _backend_status(repository: Any) -> None:
 
 def _fmt_pct(value: float) -> str:
     return f"{value * 100:.1f}%"
+
+
+def _fmt_saved_at(value: Any) -> str:
+    if not value:
+        return "-"
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(ZoneInfo("Asia/Seoul")).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _fmt_chat_range(row: dict[str, Any]) -> str:
+    start = str(row.get("chat_start") or "")[:10]
+    end = str(row.get("chat_end") or "")[:10]
+    if not start and not end:
+        return "-"
+    if start == end or not end:
+        return start or end
+    return f"{start} ~ {end}"
 
 
 def _top_label(
@@ -1446,6 +1471,170 @@ def render_participants(repository: Any, owner_id: str) -> None:
             st.dataframe(result["rows"], use_container_width=True)
 
 
+def _render_storage_management(repository: Any, owner_id: str) -> None:
+    st.subheader("저장 목록")
+    st.caption(
+        "저장일은 앱에 처음 기록된 날짜이고, 대화 기간은 TXT 안의 발언 날짜입니다. "
+        "삭제 전 대상과 건수를 먼저 확인합니다."
+    )
+    uploads = repository.list_uploads(owner_id)
+    if uploads:
+        upload_view = [
+            {
+                "저장일": _fmt_saved_at(row.get("created_at")),
+                "대화 기간": _fmt_chat_range(row),
+                "채팅방": row.get("source_name") or row.get("source_id", "-"),
+                "파일": row.get("file_name", "-"),
+                "신규": int(row.get("inserted_rows") or 0),
+                "중복": int(row.get("skipped_rows") or 0),
+                "현재 연결": int(row.get("linked_message_count") or 0),
+                "원문": "저장" if int(row.get("store_original") or 0) else "미저장",
+            }
+            for row in uploads
+        ]
+        st.dataframe(upload_view, use_container_width=True, hide_index=True)
+        if any(
+            int(row.get("inserted_rows") or 0)
+            > int(row.get("linked_message_count") or 0)
+            for row in uploads
+        ):
+            st.info(
+                "이전에 저장된 일부 데이터는 업로드 ID 연결 전 데이터입니다. "
+                "그 데이터는 저장일 또는 대화일 기준 삭제를 사용하세요."
+            )
+    else:
+        st.info("아직 저장된 업로드 기록이 없습니다.")
+
+    with st.expander("기간별 데이터 삭제", expanded=False):
+        sources = repository.list_sources(owner_id)
+        source_options = {"전체 채팅방": None}
+        source_options.update(
+            {
+                f"{source['name']} | {source['group_kind']}": source["id"]
+                for source in sources
+            }
+        )
+        source_label = st.selectbox(
+            "대상 채팅방",
+            list(source_options),
+            key="retention_source",
+        )
+        criterion_label = st.radio(
+            "삭제 기준",
+            ["업로드 하나", "저장일", "대화 발생일"],
+            horizontal=True,
+            key="retention_criterion",
+        )
+        criterion = {
+            "업로드 하나": "upload",
+            "저장일": "stored",
+            "대화 발생일": "event",
+        }[criterion_label]
+        selected_upload_id: str | None = None
+        start_date: date | None = None
+        end_date: date | None = None
+        if criterion == "upload":
+            upload_options = {
+                f"{_fmt_saved_at(row.get('created_at'))} · "
+                f"{row.get('source_name') or row.get('source_id', '-')} · "
+                f"신규 {int(row.get('inserted_rows') or 0):,}건": row["id"]
+                for row in uploads
+            }
+            if upload_options:
+                upload_label = st.selectbox(
+                    "삭제할 업로드",
+                    list(upload_options),
+                    key="retention_upload",
+                )
+                selected_upload_id = upload_options[upload_label]
+            else:
+                st.info("삭제할 업로드가 없습니다.")
+        else:
+            selected_dates = st.date_input(
+                "날짜 범위",
+                value=(date.today() - timedelta(days=30), date.today()),
+                key="retention_dates",
+            )
+            if isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 2:
+                start_date, end_date = selected_dates
+            elif selected_dates:
+                start_date = end_date = selected_dates
+
+        if st.button("삭제 대상 미리보기", key="retention_preview"):
+            try:
+                plan = repository.preview_delete(
+                    owner_id,
+                    criterion=criterion,
+                    start_date=start_date.isoformat() if start_date else None,
+                    end_date=end_date.isoformat() if end_date else None,
+                    source_id=source_options[source_label],
+                    upload_id=selected_upload_id,
+                )
+                st.session_state["retention_delete_plan"] = plan
+            except Exception as exc:
+                st.error(f"삭제 대상 계산 실패: {exc}")
+
+        plan = st.session_state.get("retention_delete_plan")
+        if plan:
+            st.warning(
+                f"삭제 대상: 메시지 {int(plan['message_count']):,}건 · "
+                f"분석 {int(plan['analysis_count']):,}건 · "
+                f"정정 이력 {int(plan['correction_count']):,}건 · "
+                f"업로드 기록 {int(plan['upload_count']):,}건"
+            )
+            remove_upload_logs = st.checkbox(
+                "업로드 이력도 Google Sheets에서 완전히 삭제",
+                value=False,
+                key="retention_remove_upload_logs",
+            )
+            confirm = st.checkbox(
+                "위 데이터를 영구 삭제하는 것을 이해했습니다.",
+                key="retention_confirm",
+            )
+            confirm_text = st.text_input(
+                "확인을 위해 '영구 삭제'를 입력하세요",
+                key="retention_confirm_text",
+            )
+            if st.button(
+                "선택 데이터 영구 삭제",
+                type="primary",
+                disabled=not (confirm and confirm_text.strip() == "영구 삭제"),
+                key="retention_delete",
+            ):
+                try:
+                    result = repository.delete_by_plan(
+                        owner_id,
+                        plan,
+                        remove_upload_logs=remove_upload_logs,
+                    )
+                    st.session_state.pop("retention_delete_plan", None)
+                    st.success(
+                        f"삭제 완료: 메시지 {int(result['message_count']):,}건, "
+                        f"분석 {int(result['analysis_count']):,}건"
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"삭제 실패: {exc}")
+
+    logs = repository.list_deletion_logs(owner_id, limit=20)
+    if logs:
+        with st.expander("최근 삭제 이력"):
+            st.dataframe(
+                [
+                    {
+                        "삭제 시각": _fmt_saved_at(row.get("requested_at")),
+                        "기준": row.get("criterion", "-"),
+                        "메시지": int(row.get("message_count") or 0),
+                        "분석": int(row.get("analysis_count") or 0),
+                        "상태": row.get("status", "-"),
+                    }
+                    for row in logs
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+
 def render_data(repository: Any, owner_id: str) -> None:
     _page_header(
         "BACKUP & RESTORE",
@@ -1458,6 +1647,9 @@ def render_data(repository: Any, owner_id: str) -> None:
         f"현재 {overview['messages']:,}건의 메시지와 {overview['participants']:,}명의 "
         "가명 참여자를 보관하고 있습니다."
     )
+    _render_storage_management(repository, owner_id)
+    st.divider()
+    st.subheader("백업·복구")
     st.download_button(
         "JSON 백업 다운로드",
         repository.export_json(owner_id),
