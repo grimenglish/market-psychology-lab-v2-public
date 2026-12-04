@@ -338,11 +338,11 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         index = 1
         transition_code = "A1 재검증"
         risk_code = "B3 회귀 위험"
-        reason = "이전의 상승 기대가 최근 하락·청산 발언으로 다시 시험받고 있어 A1 재검증과 B3 회귀 위험을 함께 표시합니다."
+        reason = "참여자별 방향 점수가 이전 구간의 상승 우세에서 최근 구간의 하락 우세로 바뀌었습니다."
     elif positive_reversal:
         index = 1
         transition_code = "B3 회복 시도"
-        reason = "이전의 공포·하락 흐름에서 최근 반등·매수 발언이 늘어 회복 시도로 표시합니다."
+        reason = "참여자별 방향 점수가 이전 구간의 하락 우세에서 최근 구간의 상승 우세로 바뀌었습니다."
     elif bull_ratio >= 0.62 and euphoric_ratio >= 0.12 and recent_signal >= 0.12:
         index = 3
         reason = "상승 발언과 도취 발언이 동시에 높아 기대가 과열될 수 있는 모습입니다."
@@ -413,6 +413,10 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "transition_code": transition_code,
         "risk_code": risk_code,
         "recent_authors": authors,
+        "recent_sample_size": recent_total,
+        "recent_positive": _count(recent, "bullish") + _count(recent, "euphoric"),
+        "recent_negative": _count(recent, "bearish") + _count(recent, "skeptical"),
+        "has_prior_period": bool(prior),
         "recent_quote_rate": round(quote_rate, 4),
         "recent_sarcasm_rate": round(sarcasm_rate, 4),
         "sample_size": classified,
@@ -465,7 +469,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         templeton_stage, marks_stage, marks_code = "미관측", "미관측", "—"
     elif transition_code == "A1 재검증":
         code, label = "A1", "A1 재검증 · B3 회귀 위험"
-        summary = "이전 상승 기대가 최근 하락·청산 흐름으로 다시 시험받는 구간입니다. 심리적 매력과 기술적 확인을 분리해 보세요."
+        summary = "이전 구간은 상승 쪽, 최근 구간은 하락 쪽으로 이동했습니다. 가격과 수급으로 확인할 구간입니다."
     elif transition_code == "B3 회복 시도":
         code, label = "B3", "B3 회복 시도 · 확인 필요"
         summary = "공포 이후 반등·매수 발언이 늘었지만 회복이 추세 전환인지 단기 반등인지 아직 분리해야 합니다."
@@ -486,7 +490,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         summary = "상승 가능성은 보이지만 세 관점 모두 확신이나 과열로 단정하지 않습니다. 확인과 포지션 크기가 핵심입니다."
     else:
         code, label = "M0", "혼합·관망"
-        summary = "세 관점의 방향이 엇갈리는 교집합입니다. 한쪽 결론보다 반대 시나리오와 대응 기준을 먼저 세워야 합니다."
+        summary = "관측된 발언으로는 세 관점에서 공통으로 강한 방향을 확인하기 어렵습니다."
 
     # A consented ChatGPT pass may provide a structured contextual overlay.
     # Rules remain the fallback, while the overlay keeps the graph and the
@@ -531,7 +535,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         "marks_stage": marks_stage,
         "templeton_stage": templeton_stage,
         "axes": {
-            "kostolany": "미관측" if stage.get("stage_unclear") or not stage.get("sample_size") else f"K{kostolany_index} · {stage.get('name', '미관측')}",
+            "kostolany": "단계 미확정" if stage.get("stage_unclear") else "미관측" if not stage.get("sample_size") else f"K{kostolany_index} · {stage.get('name', '미관측')}",
             "templeton": f"{templeton_code} · {templeton_stage}",
             "marks": f"{marks_code} · {marks_stage}",
         },
@@ -573,37 +577,39 @@ def build_theory_history(
         row = ordered[index]
         window = ordered[: index + 1]
         stage = infer_kostolany_stage(window)
-        state = infer_intersection_state(stage)
-        history.append(
-            {
-                "day": str(row.get("day", "")),
-                "direction_score": _daily_direction_score(row),
-                "polarity": round(float(row.get("polarity", 0.0) or 0.0), 4),
-                "confidence": round(float(row.get("confidence", 0.0) or 0.0), 4),
-                "sample_size": int(row.get("classified", 0) or 0),
-                "kostolany_index": int(stage.get("index", 1)),
-                "stage_unclear": bool(stage.get("stage_unclear")),
-                "kostolany_name": str(stage.get("name", "미관측")),
-                "kostolany_short": str(stage.get("short", "미관측")),
-                "templeton_stage": str(state.get("templeton_stage", "회의")),
-                "templeton_code": str(
-                    {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}.get(
-                        str(state.get("templeton_stage", "회의")), "T1"
-                    )
-                ),
-                "marks_pendulum": float(state.get("pendulum", 0.0) or 0.0),
-                "marks_stage": str(state.get("marks_stage", "중립·균형")),
-                "marks_code": "H+"
-                if float(state.get("pendulum", 0.0) or 0.0) >= 12
-                else "H-"
-                if float(state.get("pendulum", 0.0) or 0.0) <= -12
-                else "H0",
-                "intersection_code": str(state.get("code", "M0")),
-                "intersection_label": str(state.get("label", "혼합·관망")),
-                "transition_code": str(state.get("transition_code", "")),
-                "risk_code": str(state.get("risk_code", "")),
-                "recent_signal": float(state.get("recent_signal", 0.0) or 0.0),
-            }
-        )
+        history.append(theory_history_point(str(row["day"]), row, stage))
+    return history
 
-    return history[-limit:] if limit > 0 else history
+
+def theory_history_point(
+    observed_at: str, row: dict[str, Any], stage: dict[str, Any]
+) -> dict[str, Any]:
+    state = infer_intersection_state(stage)
+    pendulum = state["pendulum"]
+    return {
+        "day": observed_at,
+        "direction_score": _daily_direction_score(row),
+        "polarity": round(float(row.get("polarity", 0.0) or 0.0), 4),
+        "confidence": state["confidence"],
+        "sample_size": int(row.get("classified", 0) or 0),
+        "kostolany_index": int(stage.get("index", 1)),
+        "stage_unclear": bool(stage.get("stage_unclear")),
+        "lens_code": stage.get("lens_code"),
+        "kostolany_name": str(stage.get("name", "미관측")),
+        "kostolany_short": str(stage.get("short", "미관측")),
+        "templeton_stage": state["templeton_stage"],
+        "templeton_code": state["axes"]["templeton"].split(" · ", 1)[0],
+        "marks_pendulum": pendulum,
+        "marks_stage": state["marks_stage"],
+        "marks_code": state["axes"]["marks"].split(" · ", 1)[0],
+        "intersection_code": state["code"],
+        "intersection_label": state["label"],
+        "transition_code": state["transition_code"],
+        "risk_code": state["risk_code"],
+        "recent_signal": state["recent_signal"],
+        "reason": str(stage.get("reason") or ""),
+        "positive": int(stage.get("recent_positive", 0)),
+        "negative": int(stage.get("recent_negative", 0)),
+        "recent_sample_size": int(stage.get("recent_sample_size", 0)),
+        "prior_signal": stage.get("prior_signal") if stage.get("has_prior_period") else None,
+    }

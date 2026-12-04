@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import math
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +19,7 @@ from market_psychology.briefing import (
     build_participant_profiles,
     infer_intersection_state,
     infer_kostolany_stage,
+    theory_history_point,
 )
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
@@ -222,6 +224,19 @@ def _inject_styles() -> None:
         .history-current-main span { color: #263b53; font-size: .88rem; font-weight: 800; }
         .history-current-main p { color: #66768a; font-size: .76rem; line-height: 1.4; margin: .15rem 0 0; }
         .history-current-date { color: #b76200; font-size: .76rem; font-weight: 850; white-space: nowrap; }
+        .egg-current-title { fill: #192939; font-size: 27px; font-weight: 800; }
+        .egg-current-stage { fill: #a95500; font-size: 42px; font-weight: 900; }
+        .egg-current-detail { fill: #33495e; font-size: 25px; font-weight: 700; }
+        .egg-stage-caption { fill: #526477; font-size: 18px; }
+        .phase-evidence { display: grid; gap: .5rem; padding: .85rem 1rem; border: 1px solid #eed6b4; border-radius: 14px; background: #fffaf2; color: #24384c; }
+        .phase-evidence p { margin: 0; font-size: .92rem; line-height: 1.5; }
+        .phase-figures { display: flex; gap: .55rem; flex-wrap: wrap; }
+        .phase-figures span { padding: .28rem .5rem; background: #fff; border: 1px solid #e4d8c6; border-radius: 6px; font-size: .83rem; }
+        .phase-comparison { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .6rem; margin: .6rem 0 1rem; }
+        .phase-change { border: 1px solid #dce5ee; border-radius: 12px; background: #fff; padding: .65rem .75rem; min-width: 0; }
+        .phase-change small, .phase-change .phase-before { display: block; color: #536477; font-size: .8rem; }
+        .phase-change strong { display: block; color: #944c0c; font-size: 1.02rem; overflow-wrap: anywhere; }
+        .phase-change .phase-delta { display: inline-block; margin-top: .35rem; font-size: .76rem; color: #385374; }
         .history-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .55rem 0 .1rem; }
         .history-legend-item {
             display: inline-flex; align-items: center; gap: .28rem; border-radius: 999px;
@@ -292,6 +307,11 @@ def _inject_styles() -> None:
             .theory-history-card .history-label, .theory-history-card .history-label-red, .theory-history-card .history-label-blue { font-size: 28px; }
             .theory-history-card .history-note { font-size: 25px; }
             .theory-history-card .history-date, .theory-history-card .history-date-current { font-size: 24px; }
+            .egg-current-title { font-size: 32px; }
+            .egg-current-stage { font-size: 49px; }
+            .egg-current-detail { font-size: 29px; }
+            .egg-stage-caption { font-size: 22px; }
+            .phase-comparison { grid-template-columns: repeat(2,minmax(0,1fr)); }
             .usage-strip, .routine-grid, .guide-grid { grid-template-columns: 1fr; }
         }
         </style>
@@ -781,36 +801,10 @@ def _intersection_svg(state: dict[str, Any]) -> str:
     """
 
 
-def _render_theory_briefing(
-    stage: dict[str, Any],
-    metrics: list[dict[str, Any]],
-) -> None:
+def _render_theory_briefing(stage: dict[str, Any]) -> None:
     state = infer_intersection_state(stage)
-    classified = sum(int(row.get("classified", 0) or 0) for row in metrics)
-    bull_ratio = float(stage.get("bull_ratio", 0.0) or 0.0)
-    bear_ratio = float(stage.get("bear_ratio", 0.0) or 0.0)
-    templeton_stage = str(state["templeton_stage"])
-    if templeton_stage == "도취":
-        templeton_body = "상승 기대가 확신과 추격 심리로 바뀌는지 경계합니다. 기대가 이미 가격에 반영됐는지와 가치의 간격을 따로 확인할 단계입니다."
-    elif templeton_stage == "낙관":
-        templeton_body = "좋은 이야기와 상승 기대가 넓게 확산됩니다. 낙관에 동조하기 전에 기대가 실제 정보보다 앞서 있는지 확인할 단계입니다."
-    elif templeton_stage == "비관":
-        templeton_body = "부정적 뉴스와 손실 회피가 대화를 지배합니다. 군중의 공포와 기업·시장 가치가 같은 방향인지 분리해 검증할 단계입니다."
-    else:
-        templeton_body = "방향성은 있지만 확신이 부족합니다. 한쪽 결론을 서두르기보다 낙관·비관 시나리오의 확률과 반대 근거를 함께 놓고 볼 단계입니다."
-    templeton_progress = {"비관": 18, "회의": 42, "낙관": 68, "도취": 90}.get(templeton_stage, 50)
-
-    pendulum = float(state["pendulum"])
-    marks_stage = str(state["marks_stage"])
-    if marks_stage == "위험선호 쪽":
-        marks_body = "상승·도취 발언이 하락·회의보다 많아 위험을 감수하려는 분위기입니다. 진자가 낙관 쪽으로 기울수록 손실 가능성과 유동성 여유를 먼저 확인해야 합니다."
-    elif marks_stage == "위험회피 쪽":
-        marks_body = "하락·회의 발언이 상승·도취보다 많아 방어적인 분위기입니다. 공포가 과도한지, 실제 훼손인지 구분할 수 있도록 반대 증거를 확인해야 합니다."
-    else:
-        marks_body = "상승과 하락의 힘이 크게 벌어지지 않아 진자가 중앙에 가깝습니다. 방향을 맞히기보다 포지션 크기와 실패 시 대응을 먼저 설계할 구간입니다."
-    marks_progress = max(8, min(92, 50 + pendulum / 2))
-    egg_progress = round((int(stage.get("index", 1)) / 5) * 100)
-
+    if state["sample_size"] and not stage.get("stage_unclear"):
+        state["axes"]["kostolany"] = _egg_label({**stage, "kostolany_index": stage["index"]})
     st.markdown('<div class="section-label">현재 시장심리 한눈에</div>', unsafe_allow_html=True)
     state_copy, intersection = st.columns([0.78, 1.22])
     with state_copy:
@@ -832,10 +826,6 @@ def _render_theory_briefing(
         )
     with intersection:
         st.markdown(_intersection_svg(state), unsafe_allow_html=True)
-    if not classified:
-        return
-    if stage.get("observed_days") == 1:
-        st.caption("관측일 1일 · 날짜 간 변화는 두 번째 관측일부터 표시합니다.")
     if stage.get("ai_override"):
         checks = stage.get("ai_checks") or {}
         if checks:
@@ -844,66 +834,11 @@ def _render_theory_briefing(
                 f'<span>가격·수급 확인 <strong>{html.escape(checks["market"])}</strong></span></div>',
                 unsafe_allow_html=True,
             )
-    st.markdown('<div class="section-label">3개 투자철학 상세 읽기</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="briefing-intro">위의 큰 코드는 세 관점의 교집합을 먼저 요약한 것입니다. 아래 카드에서 각 이론이 왜 그렇게 읽었는지와 확인할 질문을 확인하세요.</div>',
-        unsafe_allow_html=True,
-    )
-    cards = (
-        (
-            "theory-card kostolany",
-            "🥚",
-            "앙드레 코스톨라니",
-            "단계 보류" if stage.get("stage_unclear") else str(stage.get("name", "초기 상승")),
-            f"달걀 위치는 <b>{html.escape(str(stage.get('short', '중간 구간')))}</b>로 추정됩니다. {html.escape(str(stage.get('reason', '표본이 부족합니다.')))}",
-            egg_progress,
-            "바닥·축적",
-            "투매·절망",
-            f"채팅 기반 위치 확실성 {_fmt_pct(float(stage.get('confidence', 0.0) or 0.0))}",
-        ),
-        (
-            "theory-card templeton",
-            "◌",
-            "존 템플턴",
-            templeton_stage,
-            templeton_body,
-            templeton_progress,
-            "비관",
-            "도취",
-            f"상승·도취 {_fmt_pct(bull_ratio)} · 하락·회의 {_fmt_pct(bear_ratio)}",
-        ),
-        (
-            "theory-card marks",
-            "↔",
-            "하워드 막스",
-            f"위험 선호 진자 {pendulum:+.1f} · {marks_stage}",
-            marks_body,
-            marks_progress,
-            "위험회피",
-            "위험선호",
-            f"분류 표본 {classified:,}건 기준",
-        ),
-    )
-    columns = st.columns(3)
-    for column, (card_class, icon, name, heading, body, progress, left, right, foot) in zip(columns, cards):
-        with column:
-            st.markdown(
-                f"""
-                <article class="{card_class}">
-                  <div class="theory-icon">{icon}</div>
-                  <h4>{html.escape(name)}</h4>
-                  <div class="theory-stage">{html.escape(heading)}</div>
-                  <p>{body}</p>
-                  <div class="theory-meter"><span style="width:{float(progress):.1f}%"></span></div>
-                  <div class="theory-meter-label"><span>{html.escape(left)}</span><span>{html.escape(right)}</span></div>
-                  <div class="theory-foot">{html.escape(foot)}</div>
-                </article>
-                """,
-                unsafe_allow_html=True,
-            )
 
 
 def _history_day_label(day: str) -> str:
+    if len(day) >= 16 and day[10] in {" ", "T"}:
+        return day[11:16]
     try:
         return f"{int(day[5:7])}/{int(day[8:10])}"
     except (TypeError, ValueError, IndexError):
@@ -921,6 +856,49 @@ def _kostolany_display_code(index: int) -> str:
     }.get(max(0, min(5, int(index))), "A1 후기")
 
 
+def _egg_label(row: dict[str, Any]) -> str:
+    if row.get("stage_unclear"):
+        return "혼합·관망"
+    return str(row.get("transition_code") or row.get("lens_code") or _kostolany_display_code(row["kostolany_index"]))
+
+
+def _egg_point(row: dict[str, Any]) -> tuple[float, float]:
+    if row.get("stage_unclear"):
+        signal = max(-12.0, min(12.0, float(row.get("recent_signal", 0)) * 100))
+        return 500 + signal * 4, 423
+    if row.get("lens_code") == "B1 조정":
+        return 672, 220
+    return ((390, 560), (290, 524), (250, 378), (328, 220), (750, 378), (710, 524))[row["kostolany_index"]]
+
+
+def _egg_movement(start: tuple[float, float], end: tuple[float, float]) -> str:
+    x1, y1 = start
+    x2, y2 = end
+    if (x1 < 400 and x2 < 400) or (x1 > 600 and x2 > 600):
+        # A change on the same side follows the rounded egg flank.
+        control = min(x1, x2) - 25 if x1 < 400 else max(x1, x2) + 25
+        return f"M{x1:.1f} {y1:.1f} Q{control:.1f} {(y1 + y2) / 2:.1f} {x2:.1f} {y2:.1f}"
+    return f"M{x1:.1f} {y1:.1f} L{x2:.1f} {y2:.1f}"
+
+
+def _phase_evidence(row: dict[str, Any]) -> str:
+    previous = row.get("prior_signal")
+    direction = f'{float(row["recent_signal"]) * 100:+.1f}'
+    reading = direction if previous is None else f'{previous * 100:+.1f} → {direction}'
+    qualifier = "방향이 약해 A·B 세부 단계는 미확정입니다." if row.get("stage_unclear") else str(row.get("risk_code") or "")
+    return f"""
+    <div class="phase-evidence">
+      <p><strong>판단 근거</strong> · {html.escape(row["reason"])} {html.escape(qualifier)}</p>
+      <div class="phase-figures">
+        <span>상승·도취 <strong>{row['positive']:,}건</strong></span>
+        <span>하락·회의 <strong>{row['negative']:,}건</strong></span>
+        <span>최근 분석 구간 <strong>{row['recent_sample_size']:,}건</strong></span>
+        <span>참여자 방향 점수 <strong>{reading}</strong></span>
+      </div>
+    </div>
+    """
+
+
 def _history_current_card(
     code: str,
     name: str,
@@ -929,7 +907,7 @@ def _history_current_card(
 ) -> str:
     safe_code = html.escape(str(code))
     safe_name = html.escape(str(name))
-    safe_detail = html.escape(" ".join(str(detail).split())[:150])
+    safe_detail = html.escape(" ".join(str(detail).split()))
     safe_date = html.escape(str(date_label))
     return f"""
     <div class="history-current-card">
@@ -969,80 +947,65 @@ def _history_date_badge(
 
 def _kostolany_history_svg(
     history: list[dict[str, Any]],
-    stage: dict[str, Any],
 ) -> str:
-    rows = [row for row in history[-8:] if not row.get("stage_unclear")]
-    anchors = (
-        (408, 558),
-        (290, 473),
-        (251, 350),
-        (331, 202),
-        (749, 350),
-        (710, 473),
-    )
-    coords: list[tuple[float, float, dict[str, Any]]] = []
-    for row in rows:
-        anchor = anchors[max(0, min(5, int(row.get("kostolany_index", 1))))]
-        if row.get("lens_code") == "B1 조정":
-            anchor = (669, 202)
-        coords.append((*anchor, row))
-    path = " ".join(f"{x:.1f},{y:.1f}" for x, y, _ in coords)
+    row = history[-1]
+    start = history[-2] if len(history) > 1 else None
+    current_position = _egg_point(row)
+    previous_position = _egg_point(start) if start else None
+    stage_label = _egg_label(row)
+    detail = row.get("risk_code") or ("A·B 세부 단계 미확정" if row.get("stage_unclear") else row["kostolany_name"])
+    movement = ""
+    if previous_position and math.dist(previous_position, current_position) >= 44:
+        path = _egg_movement(previous_position, current_position)
+        movement = f'<path d="{path}" class="history-orange-path" marker-end="url(#egg-direction)"/>'
     points: list[str] = []
-    for position, (x, y, row) in enumerate(coords):
-        current = row["day"] == history[-1]["day"]
-        color = "#df7b00" if current else "#9b9da0" if position > 0 else "#3979ce"
-        radius = 18 if current else 10
-        # Keep the plotted area clean: recent dates get badges, while every
-        # point still exposes its full date and state through the SVG title.
-        date_badge = ""
-        if current:
-            dx = 66 if x < 500 else -66
-            date_badge = _history_date_badge(x, y, str(row["day"]), current=True, dx=dx)
+    for observed in history[-2:]:
+        current = observed is row
+        x, y = _egg_point(observed)
+        if not current and not movement:
+            continue
+        color = "#d87500" if current else "#7c8793"
+        radius = 19 if current else 12
+        dx = (63 if x < 500 else -63) if not observed.get("stage_unclear") else (62 if current else -62)
+        dy = 32 if observed.get("stage_unclear") and not current else 0
+        date_badge = _history_date_badge(x, y, observed["day"], current=current, dx=dx, dy=dy)
         points.append(
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
-            f'stroke="#ffffff" stroke-width="4"><title>{html.escape(str(row.get("day", "")))} · '
-            f'{html.escape(str(row.get("kostolany_name", "미관측")))}</title></circle>'
+            f'<circle class="{"egg-current-point" if current else "egg-previous-point"}" cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
+            f'stroke="#ffffff" stroke-width="4"><title>{html.escape(observed["day"])} · '
+            f'{html.escape(_egg_label(observed))}</title></circle>'
             f'{date_badge}'
         )
-    current_index = int(stage.get("index", 1))
-    current_state = infer_intersection_state(stage)
-    if stage.get("stage_unclear"):
-        current_code = "단계 보류"
-    elif stage.get("lens_code"):
-        current_code = stage["lens_code"]
-    elif current_state.get("transition_code"):
-        current_code = str(current_state.get("label", current_state["transition_code"]))
-    else:
-        current_code = _kostolany_display_code(current_index)
-    current_name = "방향 근거 부족" if stage.get("stage_unclear") else str(stage.get("name", "미관측"))
-    reason = str(stage.get("reason", "채팅 표본이 부족합니다.")).replace("\n", " ")
-    current_date_label = _history_day_label(str(history[-1].get("day", ""))) if history else "-"
+    left_curve = "M500 86 C445 103 373 157 328 220 C289 274 255 330 250 378 C233 446 253 494 290 524 C321 548 356 555 390 560 C428 566 465 570 500 570"
+    right_curve = "M500 86 C555 103 627 157 672 220 C711 274 745 330 750 378 C767 446 747 494 710 524 C679 548 644 555 610 560 C572 566 535 570 500 570"
+    current_label = html.escape(stage_label)
+    path_content = movement or "<!-- 위치 유지 또는 단일 관측 -->"
     return f"""
     <div class="theory-history-card">
       <h3>코스톨라니 달걀</h3>
-      {_history_current_card(current_code, current_name, reason, current_date_label)}
-      <svg viewBox="75 18 850 604" role="img" aria-label="코스톨라니 관점 날짜별 위치 이동">
-        <path d="M500 92 C360 112 250 240 250 370 C250 500 360 570 500 570 C640 570 750 500 750 370 C750 240 640 112 500 92Z" fill="#ffffff" stroke="#e9eaed" stroke-width="2"/>
-        <path d="M500 92 C360 112 250 240 250 370 C250 500 360 570 500 570" class="history-red-curve"/>
-        <path d="M500 92 C640 112 750 240 750 370 C750 500 640 570 500 570" class="history-blue-curve"/>
-        <text x="500" y="48" text-anchor="middle" class="history-title">극단적 탐욕</text>
-        <text x="500" y="340" text-anchor="middle" class="history-note">{'현재 위치 판정 보류' if stage.get('stage_unclear') else '주황색 점 = 최근 관측'}</text>
-        <text x="500" y="605" text-anchor="middle" class="history-note">극단적 공포 · 채팅 기반 추정</text>
-        <text x="155" y="210" text-anchor="middle" class="history-label-red">A3 과장</text>
-        <text x="150" y="365" text-anchor="middle" class="history-label-red">A2 동행</text>
-        <text x="165" y="520" text-anchor="middle" class="history-label-red">A1 조정</text>
-        <text x="845" y="210" text-anchor="middle" class="history-label-blue">B1 조정</text>
-        <text x="850" y="365" text-anchor="middle" class="history-label-blue">B2 동행</text>
-        <text x="835" y="520" text-anchor="middle" class="history-label-blue">B3 과장</text>
-        {f'<polyline points="{path}" class="history-orange-path"/>' if len(coords) > 1 else '<!-- 단일 관측점 -->'}{''.join(points)}
+      <svg viewBox="65 20 870 598" role="img" aria-label="코스톨라니 현재 위치 {current_label}">
+        <defs><marker id="egg-direction" markerWidth="14" markerHeight="14" refX="34" refY="7" orient="auto" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 0 L14 7 L0 14Z" fill="#d87500"/></marker></defs>
+        <path d="{left_curve}" class="history-red-curve"/>
+        <path d="{right_curve}" class="history-blue-curve"/>
+        <text x="500" y="53" text-anchor="middle" class="history-title">도취·탐욕</text>
+        <text x="500" y="255" text-anchor="middle" class="egg-current-title">현재 위치</text>
+        <text x="500" y="312" text-anchor="middle" class="egg-current-stage">{current_label}</text>
+        <text x="500" y="354" text-anchor="middle" class="egg-current-detail">{html.escape(detail)}</text>
+        <text x="500" y="607" text-anchor="middle" class="history-title">절망·투매</text>
+        <text x="156" y="216" text-anchor="middle" class="history-label-red">A3 과장</text><text x="156" y="245" text-anchor="middle" class="egg-stage-caption">과열 점검</text>
+        <text x="143" y="374" text-anchor="middle" class="history-label-red">A2 동행</text><text x="143" y="403" text-anchor="middle" class="egg-stage-caption">추세 확인</text>
+        <text x="154" y="510" text-anchor="middle" class="history-label-red">A1 조정</text><text x="154" y="539" text-anchor="middle" class="egg-stage-caption">축적 관찰</text>
+        <text x="844" y="216" text-anchor="middle" class="history-label-blue">B1 조정</text><text x="844" y="245" text-anchor="middle" class="egg-stage-caption">둔화 점검</text>
+        <text x="857" y="374" text-anchor="middle" class="history-label-blue">B2 동행</text><text x="857" y="403" text-anchor="middle" class="egg-stage-caption">약세 확인</text>
+        <text x="846" y="510" text-anchor="middle" class="history-label-blue">B3 과장</text><text x="846" y="539" text-anchor="middle" class="egg-stage-caption">투매 관찰</text>
+        {path_content}{''.join(points)}
       </svg>
-      <p class="history-foot">A/B 코드는 서비스가 채팅 심리를 설명하기 위해 만든 보조 코드이며, 가격 예측이나 매매 신호가 아닙니다.</p>
+      {_phase_evidence(row)}
     </div>
     """
 
 
 def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
-    rows = history[-8:]
+    rows = history[-2:]
     positions = {
         "비관": (155, 380),
         "회의": (385, 316),
@@ -1052,8 +1015,7 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
     coords: list[tuple[float, float, dict[str, Any]]] = []
     for position, row in enumerate(rows):
         x, y = positions.get(str(row.get("templeton_stage", "회의")), positions["회의"])
-        jitter = 0 if position == len(rows) - 1 else ((position % 3) - 1) * 7
-        coords.append((x + jitter, y + (0 if position == len(rows) - 1 else 4), row))
+        coords.append((x, y, row))
     path = " ".join(f"{x:.1f},{y:.1f}" for x, y, _ in coords)
     points: list[str] = []
     for position, (x, y, row) in enumerate(coords):
@@ -1061,7 +1023,9 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
         color = "#df7b00" if current else "#9b9da0" if position > 0 else "#3979ce"
         radius = 18 if current else 10
         date_badge = ""
-        if current:
+        if not current and (x, y) == coords[-1][:2]:
+            continue
+        if current or len(coords) > 1:
             dy = -30 if position % 2 == 0 else 30
             if y + dy < 92:
                 dy = 30
@@ -1088,7 +1052,7 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
     <div class="theory-history-card">
       <h3>존 템플턴 · {templeton_heading}</h3>
       <p class="history-subtitle">비관·회의·낙관·도취의 네 구간을 날짜별로 추적합니다. 주황색 큰 점과 위의 현재 카드가 최신 판정입니다.</p>
-      {_history_current_card("T" + {"비관": "0", "회의": "1", "낙관": "2", "도취": "3"}.get(str(current.get("templeton_stage", "회의")), "1"), current_stage, "대화의 낙관·비관 온도를 네 구간으로 읽습니다.", current_date)}
+      {_history_current_card(current["templeton_code"], current_stage, f'참여자 방향 점수 {current["recent_signal"] * 100:+.1f} · 상승·도취 {current["positive"]:,}건 · 하락·회의 {current["negative"]:,}건', current_date)}
       <svg viewBox="0 0 1000 520" role="img" aria-label="템플턴 관점 날짜별 심리 이동">
         <rect x="{max(55, min(750, current_x - 95))}" y="55" width="190" height="350" rx="18" fill="#fff4e7"/>
         <path d="M100 365 C195 475 265 445 355 350 S620 95 885 140" class="history-red-curve"/>
@@ -1106,12 +1070,12 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
 
 
 def _marks_history_svg(history: list[dict[str, Any]]) -> str:
-    rows = history[-8:]
+    rows = history[-2:]
 
     def point(value: float) -> tuple[float, float]:
         bounded = max(-100.0, min(100.0, float(value)))
-        x = 500 + bounded * 3.25
-        y = 420 - abs(bounded) * 2.45
+        x = 500 + bounded * 3.8
+        y = 435 - 285 * (bounded / 100) ** 2
         return x, y
 
     coords: list[tuple[float, float, dict[str, Any]]] = [
@@ -1130,13 +1094,15 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
         )
         radius = 20 if current else 11
         date_badge = ""
-        if current:
+        if not current and (x, y) == coords[-1][:2]:
+            continue
+        if current or len(coords) > 1:
             dy = -30 if y > 300 else 30
             if y + dy < 95:
                 dy = 30
             if y + dy > 450:
                 dy = -30
-            dx = 32 if x <= 500 else -32
+            dx = 65 if current else -65
             date_badge = _history_date_badge(x, y, str(row.get("day", "")), current=current, dx=dx, dy=dy)
         points.append(
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
@@ -1146,14 +1112,13 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
         )
     current = rows[-1] if rows else {}
     current_value = float(current.get("marks_pendulum", 0.0) or 0.0)
-    current_x, current_y = point(current_value)
     current_stage = html.escape(str(current.get("marks_stage", "중립·균형")))
     current_date = _history_day_label(str(current.get("day", "")))
     return f"""
     <div class="theory-history-card">
       <h3>하워드 막스 · 위험 선호 진자</h3>
       <p class="history-subtitle">극단적 공포와 탐욕 사이에서 진자가 날짜별로 어느 쪽으로 움직였는지 보여줍니다. 현재 판정은 위 카드에서 읽습니다.</p>
-      {_history_current_card("H" + ("+" if current_value >= 12 else "-" if current_value <= -12 else "0"), current_stage, "진자가 오른쪽이면 위험선호, 왼쪽이면 위험회피 쪽입니다.", current_date)}
+      {_history_current_card(current["marks_code"], current_stage, f'진자 {current_value:+.1f} · −12보다 크고 +12보다 작으면 중립 구간입니다.', current_date)}
       <svg viewBox="0 0 1000 520" role="img" aria-label="하워드 막스 관점 날짜별 위험 선호 진자 이동">
         <path d="M120 150 Q500 720 880 150" class="history-guide"/>
         <line x1="500" y1="70" x2="500" y2="445" stroke="#d4d5d8" stroke-width="2" stroke-dasharray="8 8"/>
@@ -1171,65 +1136,99 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
     """
 
 
+def _phase_comparison_html(history: list[dict[str, Any]]) -> str:
+    current = history[-1]
+    prior = history[-2] if len(history) >= 2 else None
+    specs = (
+        ("통합 판정", lambda point: f'{point["intersection_code"]} · {point["intersection_label"]}' if not point["intersection_label"].startswith(point["intersection_code"]) else point["intersection_label"]),
+        ("코스톨라니", _egg_label),
+        ("존 템플턴", lambda point: point["templeton_stage"]),
+        ("하워드 막스", lambda point: point["marks_stage"]),
+    )
+    cards = []
+    for label, get_reading in specs:
+        now = get_reading(current)
+        earlier_day = _history_day_label(prior["day"]) if prior else ""
+        latest_day = _history_day_label(current["day"])
+        earlier = f'{earlier_day} · {get_reading(prior)}' if prior else "첫 관측"
+        change = ("단계 유지" if get_reading(prior) == now else "판정 변화") if prior else "이전 비교 시점 없음"
+        if prior and label == "하워드 막스":
+            change = f'{prior["marks_pendulum"]:+.1f} → {current["marks_pendulum"]:+.1f}'
+        cards.append(
+            f'<article class="phase-change"><small>{label}</small><span class="phase-before">{html.escape(earlier)}</span>'
+            f'<strong>{html.escape(latest_day)} · {html.escape(now)}</strong>'
+            f'<span class="phase-delta">{html.escape(change)}</span></article>'
+        )
+    return f'<div class="phase-comparison">{"".join(cards)}</div>'
+
+
 def _render_theory_history_charts(
-    metrics: list[dict[str, Any]],
-    stage: dict[str, Any],
+    repository: Any, owner_id: str, source_id: str | None,
+    metrics: list[dict[str, Any]], stage: dict[str, Any],
 ) -> None:
     history = build_theory_history(metrics, limit=45)
     if not history:
         return
-    plot_history = [dict(row) for row in history]
-    if stage.get("ai_override") and plot_history:
-        current_state = infer_intersection_state(stage)
-        current = plot_history[-1]
-        current.update(
-            {
-                "kostolany_index": int(stage.get("index", 1)),
-                "kostolany_name": str(stage.get("name", "미관측")),
-                "stage_unclear": bool(stage.get("stage_unclear")),
-                "lens_code": stage.get("lens_code"),
-                "kostolany_short": str(stage.get("short", "미관측")),
-                "templeton_stage": str(current_state.get("templeton_stage", "회의")),
-                "templeton_code": str(
-                    {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}.get(
-                        str(current_state.get("templeton_stage", "회의")), "T1"
-                    )
-                ),
-                "marks_pendulum": float(current_state.get("pendulum", 0.0) or 0.0),
-                "marks_stage": str(current_state.get("marks_stage", "중립·균형")),
-                "marks_code": "H+"
-                if float(current_state.get("pendulum", 0.0) or 0.0) >= 12
-                else "H-"
-                if float(current_state.get("pendulum", 0.0) or 0.0) <= -12
-                else "H0",
-                "intersection_label": str(current_state.get("label", "혼합·관망")),
-            }
+    latest_day = history[-1]["day"]
+    latest_row = next(row for row in metrics if row["day"] == latest_day)
+    intraday = False
+    if len(history) == 1:
+        checkpoints = repository.intraday_checkpoints(owner_id, source_id, latest_day)
+        if len(checkpoints) >= 2:
+            observations = []
+            for cutoff in checkpoints[:-1]:
+                prefix = repository.daily_metrics(owner_id, source_id, through=cutoff)
+                if prefix:
+                    observations.append(theory_history_point(cutoff, prefix[-1], infer_kostolany_stage(prefix)))
+            if observations:
+                latest_day = checkpoints[-1]
+                history = [*observations, theory_history_point(latest_day, latest_row, stage)]
+                intraday = True
+    history[-1] = theory_history_point(latest_day, latest_row, stage)
+    st.subheader("판단의 변화")
+    if intraday:
+        st.caption(
+            f"{_history_day_label(latest_day[:10])} 장중 · 각 시각까지 누적된 발언으로 다시 계산했습니다. "
+            "시각은 카카오톡 내보내기 기준입니다."
         )
-    st.subheader("날짜별 심리 위치")
-    st.caption("회색은 과거 관측, 주황색은 최근 관측입니다. 정밀 분석을 실행하면 최근 판정에 반영됩니다.")
-    chips = []
-    for row in plot_history[-4:]:
-        day = html.escape(_history_day_label(row["day"]))
-        label = html.escape(str(row.get("lens_code") or (
-            "단계 보류" if row.get("stage_unclear") else _kostolany_display_code(row["kostolany_index"])
-        )))
-        chips.append(f"<span>{day} <strong>{label}</strong></span>")
-    st.markdown(f'<div class="observation-strip">{" ".join(chips)}</div>', unsafe_allow_html=True)
-    st.markdown(_kostolany_history_svg(plot_history, stage), unsafe_allow_html=True)
-    st.markdown(_templeton_history_svg(plot_history), unsafe_allow_html=True)
-    st.markdown(_marks_history_svg(plot_history), unsafe_allow_html=True)
-    with st.expander("날짜별 판정 데이터 보기"):
+    elif len(history) > 1:
+        st.caption("각 날짜까지 관측한 채팅을 기준으로 직전 판정과 현재 판정을 비교합니다.")
+    else:
+        st.caption("현재 관측점 1개입니다. 시간대나 날짜가 추가되면 여기에서 이전 판정과 비교할 수 있습니다.")
+    comparison = history[-2:]
+    if len(history) > 2:
+        points_by_time = {row["day"]: row for row in history[:-1]}
+        compare_time = st.selectbox(
+            "현재와 비교할 시점",
+            list(reversed(points_by_time)),
+            format_func=lambda value: f"{_history_day_label(value)} · {_egg_label(points_by_time[value])}",
+        )
+        comparison = [points_by_time[compare_time], history[-1]]
+    st.markdown(_phase_comparison_html(comparison), unsafe_allow_html=True)
+    st.caption("회색 점은 비교 시점, 주황색 점은 현재입니다. 단계가 같은 경우에도 진자 수치의 변화를 볼 수 있습니다.")
+    egg, templeton, marks = st.tabs(["코스톨라니 달걀", "템플턴 곡선", "하워드 막스 진자"])
+    with egg:
+        st.markdown(_kostolany_history_svg(comparison), unsafe_allow_html=True)
+    with templeton:
+        st.markdown(_templeton_history_svg(comparison), unsafe_allow_html=True)
+    with marks:
+        st.markdown(_marks_history_svg(comparison), unsafe_allow_html=True)
+    with st.expander("판정 기록 · 시점별 근거"):
         st.dataframe(
             [
                 {
                     "날짜": row["day"],
-                    "코스톨라니": row.get("lens_code") or ("단계 보류" if row.get("stage_unclear") else _kostolany_display_code(row["kostolany_index"])),
+                    "통합 판정": row["intersection_label"],
+                    "코스톨라니": _egg_label(row),
                     "템플턴": f'{row["templeton_code"]} · {row["templeton_stage"]}',
                     "하워드 막스": f'{row["marks_code"]} · {row["marks_stage"]}',
                     "진자": f'{float(row["marks_pendulum"]):+.1f}',
-                    "분류 표본": int(row["sample_size"]),
+                    "최근 근거 발언": row["recent_sample_size"],
+                    "상승·도취": row["positive"],
+                    "하락·회의": row["negative"],
+                    "이유": row["reason"],
                 }
-                for row in plot_history
+                for row in reversed(history)
             ],
             use_container_width=True,
             hide_index=True,
@@ -1244,6 +1243,7 @@ def _render_investor_briefing(
     profiles: list[dict[str, Any]] | None = None,
     ai_analysis: dict[str, Any] | None = None,
     summary_slot: Any = None,
+    chart_slot: Any = None,
 ) -> list[dict[str, Any]]:
     stage = infer_kostolany_stage(metrics)
     stage = _apply_ai_overlay(stage, ai_analysis)
@@ -1253,8 +1253,9 @@ def _render_investor_briefing(
             unsafe_allow_html=True,
         )
     with (summary_slot if summary_slot is not None else st.container()):
-        _render_theory_briefing(stage, metrics)
-    _render_theory_history_charts(metrics, stage)
+        _render_theory_briefing(stage)
+    with (chart_slot if chart_slot is not None else st.container()):
+        _render_theory_history_charts(repository, owner_id, source_id, metrics, stage)
     st.markdown('<div class="section-label">대화 속 대표 참여자 3명</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="briefing-intro">아래 카드는 이 TXT에서 실제로 관측된 참여자 중 상승·하락·혼합 방향성이 가장 대비되는 3명을 골라, 근거 발언과 함께 설명한 결과입니다. 익명 가명과 표본 수를 함께 표시합니다.</div>',
@@ -2116,6 +2117,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     summary_slot = st.container()
     with st.expander("카카오톡 TXT 추가", expanded=not _sources(repository, owner_id)):
         _render_upload_dropzone(repository, owner_id, key_prefix="dashboard_upload", compact=True)
+    chart_slot = st.container()
     st.markdown('<div class="section-label">표본 구성</div>', unsafe_allow_html=True)
     overview = repository.overview(owner_id, source_id)
     metric_cards = (
@@ -2154,6 +2156,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
         profiles=profiles,
         ai_analysis=ai_analysis,
         summary_slot=summary_slot,
+        chart_slot=chart_slot,
     )
     if not metrics:
         st.info("아직 분석 데이터가 없습니다. TXT 파일을 업로드해 주세요.")

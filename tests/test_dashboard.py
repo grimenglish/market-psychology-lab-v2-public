@@ -44,10 +44,28 @@ def test_single_day_chart_and_flow_summary():
 
     metrics = [{"day": "2026-12-04", "classified": 20, "neutral": 20, "participant_signal": 0}]
     stage = infer_kostolany_stage(metrics)
-    graph = _kostolany_history_svg(build_theory_history(metrics), stage)
+    graph = _kostolany_history_svg(build_theory_history(metrics))
     flow = {"unit": "억원", "rows": [{"date": "2026-12-04", "foreign": -10103, "institutions": 5000}]}
     markdown = _rules_conversation_brief({"messages": 20, "relevant": 20}, metrics, [], flow)
-    assert "단계 보류" in graph
-    assert "<polyline" not in graph
+    assert 'class="egg-current-point"' in graph
+    assert "혼합·관망" in graph
+    assert "판단 근거" in graph
+    assert "marker-end=" not in graph
     assert "-10,103억" in markdown
     assert "-10103.000조" not in markdown
+
+
+def test_egg_displays_observed_reversal_and_both_points():
+    from app import _kostolany_history_svg, _phase_comparison_html
+
+    metrics = [
+        {"day": "2026-12-03", "classified": 100, "bullish": 70, "bearish": 10, "participant_signal": 0.32},
+        {"day": "2026-12-04", "classified": 100, "bullish": 10, "bearish": 70, "participant_signal": -0.28},
+    ]
+    history = build_theory_history(metrics)
+    graph = _kostolany_history_svg(history)
+    assert "A1 재검증" in graph and "B3 회귀 위험" in graph
+    assert 'class="egg-previous-point"' in graph and 'marker-end="url(#egg-direction)"' in graph
+    assert "+32.0 → -28.0" in graph
+    comparison = _phase_comparison_html(history)
+    assert all(label in comparison for label in ("통합 판정", "코스톨라니", "존 템플턴", "하워드 막스", "판정 변화"))

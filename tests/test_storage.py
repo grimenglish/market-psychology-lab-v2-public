@@ -6,6 +6,22 @@ from market_psychology.analysis import ANALYZER_VERSION
 from market_psychology.storage import SQLiteRepository
 
 
+def test_intraday_checkpoints_only_use_observed_scoped_messages(tmp_path):
+    repo = SQLiteRepository(tmp_path / "checkpoints.db")
+    source = repo.ensure_source("owner", "장중 표본", "open_chat", "general", True)
+    other = repo.ensure_source("owner", "다른 방", "open_chat", "general", True)
+    for hour, text in ((9, "코스피 상승 전망"), (13, "코스피 하락 전망")):
+        messages = [ParsedMessage(datetime(2026, 12, 4, hour, i), "참여자", text, i) for i in range(35)]
+        repo.ingest("owner", source, messages)
+    repo.ingest("owner", other, [ParsedMessage(datetime(2026, 12, 4, 16), "지인", "상승 전망", 1)])
+    first, latest = repo.intraday_checkpoints("owner", source["id"], "2026-12-04")
+    assert first[11:16] == "09:34"
+    assert latest[11:16] == "13:34"
+    assert repo.daily_metrics("owner", source["id"], through=first)[0]["classified"] == 35
+    assert repo.daily_metrics("owner", source["id"])[0]["classified"] == 70
+    repo.close()
+
+
 def test_refresh_keeps_reviewed_rows_and_reclassifies_older_rows(tmp_path):
     repo = SQLiteRepository(tmp_path / "rules.db")
     source = repo.ensure_source("owner", "테스트방", "open_chat", "general", True)

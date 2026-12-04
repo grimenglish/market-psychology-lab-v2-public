@@ -771,6 +771,8 @@ class SQLiteRepository:
         owner_id: str,
         source_id: str | None = None,
         source_kind: str | None = None,
+        *,
+        through: str | None = None,
     ) -> list[dict[str, Any]]:
         where = ["m.owner_id = ?", "a.is_relevant = 1", "a.is_bot = 0"]
         args: list[Any] = [owner_id]
@@ -780,6 +782,9 @@ class SQLiteRepository:
         if source_kind:
             where.append("s.source_kind = ?")
             args.append(source_kind)
+        if through:
+            where.append("m.event_at <= ?")
+            args.append(through)
         rows = self.connection.execute(
             f"""
             SELECT substr(m.event_at, 1, 10) AS day, m.author_key, a.stance,
@@ -861,6 +866,40 @@ class SQLiteRepository:
                 4,
             )
         return list(grouped.values())
+
+    def intraday_checkpoints(
+        self, owner_id: str, source_id: str | None, day: str
+    ) -> list[str]:
+        """Choose observed hourly endpoints with enough chat on both sides."""
+        where = ["m.owner_id = ?", "substr(m.event_at, 1, 10) = ?", "a.is_relevant = 1", "a.is_bot = 0"]
+        args = [owner_id, day]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        hours = self.connection.execute(
+            f"""
+            SELECT MAX(m.event_at) AS observed_at, COUNT(*) AS total
+            FROM messages m JOIN analyses a ON a.message_id = m.id
+            WHERE {' AND '.join(where)}
+            GROUP BY substr(m.event_at, 1, 13)
+            ORDER BY observed_at
+            """,
+            args,
+        ).fetchall()
+        if not hours:
+            return []
+        total = sum(row["total"] for row in hours)
+        targets = iter(sorted({max(30, total * fraction // 4) for fraction in (1, 2, 3)}))
+        target = next(targets, None)
+        cumulative = 0
+        checkpoints = []
+        for row in hours[:-1]:
+            cumulative += row["total"]
+            if target is not None and target <= cumulative <= total - 20:
+                checkpoints.append(row["observed_at"])
+                while target is not None and target <= cumulative:
+                    target = next(targets, None)
+        return [*checkpoints, hours[-1]["observed_at"]]
 
     def conversation_rows(
         self,
