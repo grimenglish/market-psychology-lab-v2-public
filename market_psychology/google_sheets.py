@@ -148,9 +148,13 @@ class GoogleSheetsClient:
         try:
             from google.oauth2.service_account import Credentials
 
+            # The current repository uses the Sheets API only.  Requesting
+            # Drive and Sheets scopes together makes some gspread versions
+            # return a misleading 404 for a directly shared spreadsheet.
+            # Keep Drive API enabled for a future backup adapter, but use the
+            # narrowest scope required by this repository.
             scopes = [
                 "https://www.googleapis.com/auth/spreadsheets",
-                "https://www.googleapis.com/auth/drive",
             ]
             auth = Credentials.from_service_account_info(credentials, scopes=scopes)
             return gspread.authorize(auth)
