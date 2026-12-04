@@ -1471,13 +1471,45 @@ def render_participants(repository: Any, owner_id: str) -> None:
             st.dataframe(result["rows"], use_container_width=True)
 
 
+def _list_uploads_compat(repository: Any, owner_id: str) -> list[dict[str, Any]]:
+    """Return upload history even when a hot-reloaded repository is stale."""
+    try:
+        return list(repository.list_uploads(owner_id))
+    except AttributeError:
+        tables = repository.all_rows(owner_id)
+        sources = {
+            str(row.get("id")): row for row in tables.get("sources", [])
+        }
+        linked_counts: dict[str, int] = {}
+        for row in tables.get("messages", []):
+            upload_id = str(row.get("upload_id") or "")
+            if upload_id:
+                linked_counts[upload_id] = linked_counts.get(upload_id, 0) + 1
+        result: list[dict[str, Any]] = []
+        for row in tables.get("uploads", []):
+            item = dict(row)
+            source = sources.get(str(item.get("source_id")), {})
+            item["source_name"] = source.get("name")
+            item["source_kind"] = source.get("source_kind")
+            item["group_kind"] = source.get("group_kind")
+            item["linked_message_count"] = linked_counts.get(
+                str(item.get("id")), 0
+            )
+            result.append(item)
+        return sorted(
+            result,
+            key=lambda row: str(row.get("created_at") or ""),
+            reverse=True,
+        )
+
+
 def _render_storage_management(repository: Any, owner_id: str) -> None:
     st.subheader("저장 목록")
     st.caption(
         "저장일은 앱에 처음 기록된 날짜이고, 대화 기간은 TXT 안의 발언 날짜입니다. "
         "삭제 전 대상과 건수를 먼저 확인합니다."
     )
-    uploads = repository.list_uploads(owner_id)
+    uploads = _list_uploads_compat(repository, owner_id)
     if uploads:
         upload_view = [
             {

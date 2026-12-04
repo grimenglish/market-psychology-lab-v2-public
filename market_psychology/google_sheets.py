@@ -473,6 +473,19 @@ class GoogleSheetsRepository:
     def list_sources(self, owner_id: str) -> list[dict[str, Any]]:
         return self.local.list_sources(owner_id)
 
+    def list_uploads(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read upload history from the local cache after remote sync."""
+        return self.local.list_uploads(owner_id, source_id=source_id)
+
+    def list_deletion_logs(
+        self, owner_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        return self.local.list_deletion_logs(owner_id, limit=limit)
+
     def ingest(self, *args: Any, **kwargs: Any) -> IngestResult:
         result = self.local.ingest(*args, **kwargs)
         try:
