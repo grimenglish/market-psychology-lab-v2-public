@@ -27,6 +27,8 @@ from market_psychology.market_data import fetch_market_snapshot
 from market_psychology.parser import parse_kakao_bytes
 from market_psychology.storage import SQLiteRepository, sha256_bytes
 
+REPOSITORY_VERSION = f"{ANALYZER_VERSION}:phase-history-1"
+
 
 st.set_page_config(
     page_title="Market Psychology Lab V2",
@@ -420,7 +422,7 @@ def _get_context() -> tuple[Any, str]:
         credentials_json,
         db_path,
         pseudonym_secret,
-        repository_version=ANALYZER_VERSION,
+        repository_version=REPOSITORY_VERSION,
     )
     retry_sheets = st.session_state.pop("retry_sheets_connection", False)
     if retry_sheets or not _repository_connection_alive(repository):
@@ -434,7 +436,7 @@ def _get_context() -> tuple[Any, str]:
             credentials_json,
             db_path,
             pseudonym_secret,
-            repository_version=f"{ANALYZER_VERSION}-reconnected",
+            repository_version=f"{REPOSITORY_VERSION}-reconnected",
         )
     return repository, owner_id
 
@@ -1172,8 +1174,9 @@ def _render_theory_history_charts(
     latest_day = history[-1]["day"]
     latest_row = next(row for row in metrics if row["day"] == latest_day)
     intraday = False
-    if len(history) == 1:
-        checkpoints = repository.intraday_checkpoints(owner_id, source_id, latest_day)
+    find_checkpoints = getattr(repository, "intraday_checkpoints", None)
+    if len(history) == 1 and callable(find_checkpoints):
+        checkpoints = find_checkpoints(owner_id, source_id, latest_day)
         if len(checkpoints) >= 2:
             observations = []
             for cutoff in checkpoints[:-1]:
