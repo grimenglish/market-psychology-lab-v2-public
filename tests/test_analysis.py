@@ -10,8 +10,9 @@ def test_hope_is_not_forecast():
 
 def test_position_and_forecast_are_separate():
     result = analyze_message("숏뷰지만 오늘은 롱 잡았다")
-    assert result.position == "mixed"
-    assert result.forecast in {"bearish", "mixed", "skeptical"}
+    assert result.position == "long"
+    assert result.forecast == "bearish"
+    assert result.stance == "mixed"
     assert "position" in result.expression_types
 
 
@@ -35,11 +36,22 @@ def test_market_flow_and_trade_actions_are_relevant():
 
     assert flow.is_relevant is True
     assert flow.target != "general"
+    assert flow.forecast == flow.position == "unknown"
+    assert flow.stance == "neutral"
     assert trade.is_relevant is True
-    assert trade.position == "mixed"
+    assert trade.position == "short"
     assert "trade_action" in trade.expression_types
     assert shorthand.is_relevant is True
-    assert shorthand.position == "short"
+    assert shorthand.position == "unknown"
+    assert shorthand.stance == "neutral"
+
+
+def test_observation_and_quotes_do_not_create_forecasts():
+    assert analyze_message("외인 매도, 기관 매수").stance == "neutral"
+    assert analyze_message("지수가 오른다고 하던데").stance == "unknown"
+    assert analyze_message("하락은 아님").stance != "bullish"
+    assert analyze_message("코스피 상승 안 함").stance != "bullish"
+    assert analyze_message("실시간으로 지수 하락 확인").is_bot is False
 
 
 def test_report_bot_is_not_counted_as_human_sentiment():

@@ -867,6 +867,28 @@ class SQLiteRepository:
                     "bearish_weight": round(float(row["bearish_weight"] or 0), 4),
                 }
             )
+        author_rows = self.connection.execute(
+            f"""
+            SELECT day, AVG(direction) AS participant_signal
+            FROM (
+                SELECT substr(m.event_at, 1, 10) AS day, m.author_key,
+                       AVG(CASE a.stance
+                           WHEN 'bullish' THEN 1.0 WHEN 'euphoric' THEN 1.0
+                           WHEN 'bearish' THEN -1.0 WHEN 'skeptical' THEN -0.65
+                           ELSE 0.0 END * CASE WHEN a.sarcasm_flag = 1 THEN 0.35 ELSE 1.0 END
+                           * a.confidence) AS direction
+                FROM messages m
+                JOIN analyses a ON a.message_id = m.id
+                JOIN sources s ON s.id = m.source_id
+                WHERE {' AND '.join(where)} AND a.is_quote = 0
+                GROUP BY day, m.author_key
+            )
+            GROUP BY day
+            """,
+            args,
+        ).fetchall()
+        for row in author_rows:
+            grouped[row["day"]]["participant_signal"] = round(row["participant_signal"], 4)
         for item in grouped.values():
             classified = int(item.get("classified", 0) or 0)
             item.setdefault("authors", 0)
@@ -892,7 +914,7 @@ class SQLiteRepository:
         owner_id: str,
         source_id: str | None = None,
         *,
-        limit: int = 12000,
+        limit: int | None = 12000,
         relevant_only: bool = True,
     ) -> list[dict[str, Any]]:
         """Return chronological, redacted rows for context-aware analysis.
@@ -919,12 +941,59 @@ class SQLiteRepository:
             FROM messages m
             JOIN analyses a ON a.message_id = m.id
             WHERE {' AND '.join(where)}
-            ORDER BY m.event_at
-            LIMIT ?
+            ORDER BY m.event_at, m.created_at, m.rowid
+            {"LIMIT ?" if limit is not None else ""}
             """,
-            args + [max(1, int(limit))],
+            args + ([max(1, int(limit))] if limit is not None else []),
         ).fetchall()
         return [self._row_dict(row) for row in rows]
+
+    def refresh_rules(self, owner_id: str, *, batch_size: int = 1500) -> int:
+        """Refresh derived classifications without writing messages or reviews."""
+
+        fields = (
+            "forecast", "position", "emotion", "target", "horizon", "stance",
+            "polarity_score", "confidence", "sarcasm_flag", "sarcasm_confidence",
+            "is_relevant", "is_bot", "is_quote", "expression_types", "rationale",
+            "analyzer_version",
+        )
+        old_versions = ("rules-2.0.0", "hybrid-rules-3.0.0")
+        updated, cursor = 0, 0
+        while True:
+            rows = self.connection.execute(
+                """
+                SELECT a.rowid, a.id, a.is_bot, m.raw_author, m.raw_text, m.text_redacted
+                FROM analyses a JOIN messages m ON m.id = a.message_id
+                WHERE a.owner_id = ? AND a.ai_reviewed = 0 AND a.reviewed_at IS NULL
+                  AND a.analyzer_version IN (?, ?) AND a.rowid > ?
+                ORDER BY a.rowid LIMIT ?
+                """,
+                (owner_id, *old_versions, cursor, batch_size),
+            ).fetchall()
+            if not rows:
+                return updated
+            records = []
+            for row in rows:
+                line = row["raw_text"] or row["text_redacted"]
+                author = row["raw_author"] or ""
+                result = analyze_message(line, author)
+                if not author and row["is_bot"] and ("[URL]" in line or "시가총액" in line):
+                    result.is_bot = True
+                    result.is_relevant = False
+                values = result.to_dict()
+                values["expression_types"] = json.dumps(result.expression_types, ensure_ascii=False)
+                records.append(tuple(values[field] for field in fields) + (owner_id, row["id"], *old_versions))
+            with self.connection:
+                change = self.connection.executemany(
+                    f"""
+                    UPDATE analyses SET {', '.join(f'{field} = ?' for field in fields)}
+                    WHERE owner_id = ? AND id = ? AND ai_reviewed = 0
+                      AND reviewed_at IS NULL AND analyzer_version IN (?, ?)
+                    """,
+                    records,
+                )
+            updated += change.rowcount
+            cursor = rows[-1]["rowid"]
 
     def participant_profiles(
         self,

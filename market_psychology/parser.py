@@ -101,12 +101,16 @@ def parse_kakao_text(text: str, source_file: str = "") -> list[ParsedMessage]:
         match = MESSAGE_RE.match(line)
         if match and current_day is not None:
             flush()
+            hour = int(match.group("hour"))
+            minute = int(match.group("minute"))
+            if not 1 <= hour <= 12 or not 0 <= minute < 60:
+                continue
             pending = ParsedMessage(
                 event_at=_parse_datetime(
                     current_day,
                     match.group("period"),
-                    int(match.group("hour")),
-                    int(match.group("minute")),
+                    hour,
+                    minute,
                 ),
                 author=match.group("author").strip(),
                 text=match.group("text"),

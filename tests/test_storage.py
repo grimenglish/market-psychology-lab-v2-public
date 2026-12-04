@@ -2,7 +2,30 @@ import sqlite3
 from datetime import datetime
 
 from market_psychology.models import ParsedMessage
+from market_psychology.analysis import ANALYZER_VERSION
 from market_psychology.storage import SQLiteRepository
+
+
+def test_refresh_keeps_reviewed_rows_and_reclassifies_older_rows(tmp_path):
+    repo = SQLiteRepository(tmp_path / "rules.db")
+    source = repo.ensure_source("owner", "테스트방", "open_chat", "general", True)
+    messages = [
+        ParsedMessage(datetime(2026, 12, 4, 10, i), "참여자", "곱 익절", i)
+        for i in range(2)
+    ]
+    result = repo.ingest("owner", source, messages, store_original=False)
+    preserved = result.new_message_rows[0]["id"]
+    with repo.connection:
+        repo.connection.execute("UPDATE analyses SET analyzer_version = 'hybrid-rules-3.0.0', position = 'short'")
+    repo.update_analysis("owner", preserved, {"stance": "mixed"}, reason="검토")
+    assert repo.refresh_rules("owner") == 1
+    assert repo.refresh_rules("owner") == 0
+    reviewed, updated = repo.all_rows("owner")["analyses"]
+    assert reviewed["stance"] == "mixed"
+    assert updated["position"] == "unknown"
+    assert updated["analyzer_version"] == ANALYZER_VERSION
+    assert repo.overview("owner")["messages"] == 2
+    repo.close()
 
 
 def test_overlap_dedup_preserves_occurrence_count(tmp_path):

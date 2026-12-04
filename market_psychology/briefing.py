@@ -82,6 +82,8 @@ def _row_signal(row: dict[str, Any]) -> float:
     stance-only balance.
     """
 
+    if "participant_signal" in row:
+        return float(row["participant_signal"])
     classified = int(row.get("classified", 0) or 0)
     if not classified:
         return 0.0
@@ -98,14 +100,8 @@ def _row_signal(row: dict[str, Any]) -> float:
 
 
 def _period_signal(metrics: list[dict[str, Any]]) -> float:
-    total = sum(int(row.get("classified", 0) or 0) for row in metrics)
-    if not total:
-        return 0.0
-    return round(
-        sum(_row_signal(row) * int(row.get("classified", 0) or 0) for row in metrics)
-        / total,
-        4,
-    )
+    signals = [_row_signal(row) for row in metrics if row.get("classified")]
+    return round(sum(signals) / len(signals), 4) if signals else 0.0
 
 
 def select_contrasting_profiles(
@@ -289,12 +285,15 @@ def build_participant_profiles(
 def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     """Estimate a Kostolany-egg location from explainable chat aggregates."""
 
+    metrics = sorted((row for row in metrics if row.get("classified")), key=lambda row: row.get("day", ""))
     classified = _count(metrics, "classified")
     if not classified:
         stage = KOSTOLANY_STAGES[1]
         return {
             **stage,
             "index": 1,
+            "name": "미관측",
+            "short": "분류 표본 없음",
             "confidence": 0.0,
             "bull_ratio": 0.0,
             "bear_ratio": 0.0,
@@ -302,17 +301,9 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
             "skeptical_ratio": 0.0,
             "momentum": 0.0,
             "sample_size": 0,
+            "observed_days": 0,
             "reason": "투자 관련 발언이 아직 없어 위치를 계산할 수 없습니다.",
         }
-
-    bullish = _count(metrics, "bullish") + _count(metrics, "euphoric")
-    bearish = _count(metrics, "bearish") + _count(metrics, "skeptical")
-    euphoric = _count(metrics, "euphoric")
-    skeptical = _count(metrics, "skeptical")
-    bull_ratio = bullish / classified
-    bear_ratio = bearish / classified
-    euphoric_ratio = euphoric / classified
-    skeptical_ratio = skeptical / classified
 
     if len(metrics) > 3:
         recent = metrics[-3:]
@@ -323,13 +314,19 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     else:
         recent = metrics
         prior = []
+    recent_total = _count(recent, "classified")
+    euphoric_ratio = _count(recent, "euphoric") / recent_total
+    skeptical_ratio = _count(recent, "skeptical") / recent_total
+    bull_ratio = _count(recent, "bullish") / recent_total + euphoric_ratio
+    bear_ratio = _count(recent, "bearish") / recent_total + skeptical_ratio
     recent_signal = _period_signal(recent)
     prior_signal = _period_signal(prior)
     # Keep the old polarity measure for backwards-compatible history exports,
     # but use the context-aware signal for turning points.
-    momentum = recent_signal - prior_signal
-    negative_reversal = prior_signal >= 0.08 and recent_signal <= -0.08
-    positive_reversal = prior_signal <= -0.08 and recent_signal >= 0.08
+    momentum = recent_signal - prior_signal if prior else 0.0
+    sufficient_comparison = _count(recent, "classified") >= 20 and _count(prior, "classified") >= 20
+    negative_reversal = sufficient_comparison and prior_signal >= 0.08 and recent_signal <= -0.08
+    positive_reversal = sufficient_comparison and prior_signal <= -0.08 and recent_signal >= 0.08
     transition_code = ""
     risk_code = ""
 
@@ -346,28 +343,28 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         index = 1
         transition_code = "B3 회복 시도"
         reason = "이전의 공포·하락 흐름에서 최근 반등·매수 발언이 늘어 회복 시도로 표시합니다."
-    elif bull_ratio >= 0.62 and euphoric_ratio >= 0.12:
+    elif bull_ratio >= 0.62 and euphoric_ratio >= 0.12 and recent_signal >= 0.12:
         index = 3
         reason = "상승 발언과 도취 발언이 동시에 높아 기대가 과열될 수 있는 모습입니다."
     elif bear_ratio >= 0.62 and bull_ratio >= 0.10 and momentum > 0.03:
         index = 0
         reason = "비관 발언이 우세하지만 최근 상승 신호가 되살아나 축적 구간으로 추정합니다."
-    elif bear_ratio >= 0.75:
+    elif bear_ratio >= 0.75 and recent_signal <= -0.2:
         index = 5
         reason = "하락·회의 발언이 표본의 대부분을 차지해 투매·절망 쪽으로 치우쳤습니다."
-    elif bear_ratio >= 0.62:
+    elif bear_ratio >= 0.62 and recent_signal <= -0.10:
         index = 4
         reason = "하락 전망과 방어적 발언이 넓게 관측되어 약세 확산 구간으로 추정합니다."
     elif bull_ratio >= 0.62 and skeptical_ratio >= 0.10:
         index = 1
         reason = "상승 발언은 늘었지만 회의와 검증 발언도 함께 있어 초기 상승으로 봅니다."
-    elif bull_ratio >= 0.55:
+    elif bull_ratio >= 0.55 and recent_signal >= 0.10:
         index = 2
         reason = "상승 전망이 하락 전망보다 넓게 퍼져 낙관·추세 구간으로 추정합니다."
-    elif abs(bull_ratio - bear_ratio) <= 0.12 and euphoric_ratio >= 0.08:
+    elif abs(bull_ratio - bear_ratio) <= 0.12 and euphoric_ratio >= 0.08 and recent_signal >= 0.08:
         index = 3
         reason = "방향성은 팽팽하지만 도취 발언이 보여 분배·과열 가능성을 경고합니다."
-    elif bear_ratio > bull_ratio + 0.15:
+    elif recent_signal <= -0.12:
         index = 4
         reason = "하락 발언이 상승 발언보다 뚜렷하게 많아 약세 쪽으로 기울었습니다."
     elif momentum > 0.03:
@@ -376,14 +373,19 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     elif momentum < -0.03:
         index = 4
         reason = "전체 표본은 혼합이지만 최근 발언의 방향성이 악화되고 있습니다."
+    elif recent_signal >= 0.055:
+        index = 1
+        reason = "상승 쪽으로 소폭 기울었습니다. 방향이 이어지는지는 추가 관측이 필요합니다."
     else:
         index = 2
-        reason = "상승·하락 발언이 크게 벌어지지 않아 중간 구간으로 표시합니다."
+        reason = "뚜렷한 방향을 정하기에 근거가 부족합니다."
 
     signal_strength = abs(bull_ratio - bear_ratio) + abs(momentum) * 0.5
     confidence = 0.38 + min(0.25, classified / 1000) + min(0.28, signal_strength * 0.6)
     if classified < 30:
         confidence = min(confidence, 0.55)
+    if not prior and not (bull_ratio >= 0.55 or bear_ratio >= 0.62):
+        confidence = min(confidence, 0.51)
     if negative_reversal or positive_reversal:
         confidence = min(confidence, 0.72)
     authors = sum(int(row.get("authors", 0) or 0) for row in recent)
@@ -414,6 +416,9 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "recent_quote_rate": round(quote_rate, 4),
         "recent_sarcasm_rate": round(sarcasm_rate, 4),
         "sample_size": classified,
+        "observed_days": len(metrics),
+        "latest_day": recent[-1].get("day", ""),
+        "stage_unclear": index == 2 and recent_signal < 0.10,
         "reason": reason,
     }
 
@@ -429,7 +434,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
     bull_ratio = float(stage.get("bull_ratio", 0.0) or 0.0)
     bear_ratio = float(stage.get("bear_ratio", 0.0) or 0.0)
     euphoric_ratio = float(stage.get("euphoric_ratio", 0.0) or 0.0)
-    kostolany_index = int(stage.get("index", 1) or 1)
+    kostolany_index = int(stage.get("index", 1))
 
     signal = float(stage.get("recent_signal", bull_ratio - bear_ratio) or 0.0)
     recent_euphoric = float(stage.get("recent_euphoric_ratio", euphoric_ratio) or 0.0)
@@ -455,7 +460,10 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
 
     transition_code = str(stage.get("transition_code", "") or "")
     risk_code = str(stage.get("risk_code", "") or "")
-    if transition_code == "A1 재검증":
+    if not stage.get("sample_size"):
+        code, label, summary = "—", "미관측", "분류된 투자 발언이 쌓이면 현재 위치를 표시합니다."
+        templeton_stage, marks_stage, marks_code = "미관측", "미관측", "—"
+    elif transition_code == "A1 재검증":
         code, label = "A1", "A1 재검증 · B3 회귀 위험"
         summary = "이전 상승 기대가 최근 하락·청산 흐름으로 다시 시험받는 구간입니다. 심리적 매력과 기술적 확인을 분리해 보세요."
     elif transition_code == "B3 회복 시도":
@@ -473,7 +481,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
     elif kostolany_index == 2 and templeton_stage == "낙관":
         code, label = "A2", "상승 확산·낙관"
         summary = "상승 전망이 넓게 확산되는 교집합입니다. 낙관이 실제 정보보다 앞서는지 확인해야 합니다."
-    elif kostolany_index in {0, 1, 2} and templeton_stage in {"회의", "낙관"}:
+    elif not stage.get("stage_unclear") and kostolany_index in {0, 1, 2} and templeton_stage in {"회의", "낙관"}:
         code, label = "A1", "상승 기대·확신 부족"
         summary = "상승 가능성은 보이지만 세 관점 모두 확신이나 과열로 단정하지 않습니다. 확인과 포지션 크기가 핵심입니다."
     else:
@@ -507,7 +515,9 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         marks_stage = "중립·균형"
         marks_code = "H0"
 
-    templeton_code = {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}[templeton_stage]
+    if not stage.get("sample_size"):
+        marks_stage, marks_code = "미관측", "—"
+    templeton_code = {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}.get(templeton_stage, "—")
     return {
         "code": code,
         "label": label,
@@ -521,7 +531,7 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         "marks_stage": marks_stage,
         "templeton_stage": templeton_stage,
         "axes": {
-            "kostolany": f"K{kostolany_index} · {stage.get('name', '미관측')}",
+            "kostolany": "미관측" if stage.get("stage_unclear") or not stage.get("sample_size") else f"K{kostolany_index} · {stage.get('name', '미관측')}",
             "templeton": f"{templeton_code} · {templeton_stage}",
             "marks": f"{marks_code} · {marks_stage}",
         },
@@ -555,11 +565,12 @@ def build_theory_history(
         [row for row in metrics if str(row.get("day", ""))],
         key=lambda row: str(row.get("day", "")),
     )
-    if not ordered:
+    if not ordered or limit <= 0:
         return []
 
     history: list[dict[str, Any]] = []
-    for index, row in enumerate(ordered):
+    for index in range(max(0, len(ordered) - limit), len(ordered)):
+        row = ordered[index]
         window = ordered[: index + 1]
         stage = infer_kostolany_stage(window)
         state = infer_intersection_state(stage)
@@ -570,7 +581,8 @@ def build_theory_history(
                 "polarity": round(float(row.get("polarity", 0.0) or 0.0), 4),
                 "confidence": round(float(row.get("confidence", 0.0) or 0.0), 4),
                 "sample_size": int(row.get("classified", 0) or 0),
-                "kostolany_index": int(stage.get("index", 1) or 1),
+                "kostolany_index": int(stage.get("index", 1)),
+                "stage_unclear": bool(stage.get("stage_unclear")),
                 "kostolany_name": str(stage.get("name", "미관측")),
                 "kostolany_short": str(stage.get("short", "미관측")),
                 "templeton_stage": str(state.get("templeton_stage", "회의")),

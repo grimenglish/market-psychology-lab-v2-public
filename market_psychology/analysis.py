@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from .models import AnalysisResult, ParsedMessage
 
 
-ANALYZER_VERSION = "hybrid-rules-3.0.0"
+ANALYZER_VERSION = "hybrid-rules-3.1.0"
 
 # These are deliberately small, auditable seed dictionaries. They can be
 # extended in the UI later without changing the database schema.
@@ -22,15 +22,12 @@ BULLISH = (
     "상방",
     "롱뷰",
     "상승 전망",
-    "간다",
     "불장",
     "회복",
     "양봉",
-    "지지",
     "방어",
     "사는중",
     "사고있",
-    "줍",
     "신뢰 회복",
 )
 BEARISH = (
@@ -56,7 +53,6 @@ BEARISH = (
     "팔고",
     "지지 철회",
     "데드캣",
-    "저점",
     "무너",
     "추가 하락",
     "개망",
@@ -86,8 +82,6 @@ FEARFUL = ("무섭", "공포", "불안", "두렵", "패닉", "힘들", "절망")
 GREEDY = ("신났", "도취", "몰빵", "추격매수", "추격 매수", "풀매수", "불장")
 FRUSTRATED = ("짜증", "화난", "답답", "억울", "물렸", "손실")
 POSITION_TERMS = (
-    "롱",
-    "숏",
     "매수",
     "매도",
     "손절",
@@ -96,12 +90,6 @@ POSITION_TERMS = (
     "청산",
     "포지션",
     "레버",
-    "곱버스",
-    "인버스",
-    "곱버",
-    "곱 익절",
-    "손절",
-    "익절",
     "재진입",
     "탑승",
     "물타",
@@ -140,16 +128,19 @@ TARGET_TERMS = (
     "닉스",
     "삼전",
 )
-BOT_MARKERS = (
+MEDIA_MESSAGES = (
     "사진",
     "동영상",
     "이모티콘",
     "파일",
     "삭제된 메시지",
-    "dreago.kr",
-    "시가총액",
-    "매수금액 / 평단",
 )
+LONG_PRODUCT = r"(?<![가-힣])롱(?!뷰|런)|레버리지|레버(?=\s|$)"
+SHORT_PRODUCT = r"(?<![가-힣])숏(?!뷰|츠)|곱버(?:스)?|인버스|(?<![가-힣])곱(?=\s|$)"
+EXIT_ACTION = r"익절|손절|청산|정리(?:했|함)|팔았|털었"
+ENTRY_ACTION = r"재?진입|탑승|잡았|잡음|샀|매수했|담았|들어갔|보유|들고|추매|전환(?:했|함)"
+FLOW_ACTOR = re.compile(r"외국인|외인|기관|금융투자|금투|연기금|투신|사모펀드|개인(?:이|은|만|\s)")
+FORECAST_CUE = re.compile(r"전망|예상|가능성|것\s*같|거\s*같|듯|겠|오를|빠질|떨어질|상방|하방")
 SARCASM_MARKERS = (
     "ㅋㅋ",
     "ㅎㅎ",
@@ -183,7 +174,6 @@ def _negated_hits(text: str, terms: Iterable[str]) -> list[str]:
     eligible for the optional AI review instead of being force-corrected.
     """
 
-    negations = ("안", "못", "않", "아니", "의심", "구라", "가짜", "실패", "회귀")
     found: list[str] = []
     lowered = text.casefold()
     for term in terms:
@@ -193,8 +183,12 @@ def _negated_hits(text: str, terms: Iterable[str]) -> list[str]:
             index = lowered.find(needle, start)
             if index < 0:
                 break
-            prefix = lowered[max(0, index - 10) : index]
-            if any(marker.casefold() in prefix for marker in negations):
+            prefix = lowered[max(0, index - 8) : index]
+            suffix = lowered[index + len(needle) : index + len(needle) + 22]
+            if (
+                re.search(r"(?:^|[\s,])(안|못|가짜)\s*$", prefix)
+                or re.match(r"(?:은|는|이|가|한다는\s*건|라는\s*건)?\s*(?:안\s|못\s|아니|아님|없|구라|실패)", suffix)
+            ):
                 found.append(term)
                 break
             start = index + max(1, len(needle))
@@ -222,37 +216,32 @@ def _extract_horizon(text: str) -> str:
 
 
 def _extract_position(text: str) -> tuple[str, list[str]]:
-    long_hits = _hits(
-        text,
-        ("롱", "매수", "레버", "롱포지션", "상방", "줍", "탑승", "물타", "추매"),
-    )
-    short_hits = _hits(
-        text,
-        (
-            "숏",
-            "매도",
-            "곱버스",
-            "곱버",
-            "인버스",
-            "숏포지션",
-            "하방",
-            "공매도",
-        ),
-    )
-    # KakaoTalk traders often abbreviate 곱버스 as simply "곱".  Keep this
-    # narrowly bounded so a nickname such as "곱곱" is not treated as a trade.
-    if re.search(r"(?<![가-힣])곱(?:버|\s|$)", text):
-        short_hits.append("곱")
-    terms = list(dict.fromkeys(long_hits + short_hits))
-    if long_hits and short_hits:
+    if FLOW_ACTOR.search(text):
+        return "unknown", []
+    text = re.sub(r"@\S+", "", text)
+    if re.search(r"(?:전량|모두|다)\s*(?:" + EXIT_ACTION + r")|포지션\s*없|현금\s*100\s*%|^\s*관망", text):
+        return "flat", ["관망·청산"]
+    sides: set[str] = set()
+    terms: list[str] = []
+    for segment in re.split(r"다가|하고|한\s*뒤|\s후\s+|[,;\n]", text):
+        if re.search(EXIT_ACTION, segment):
+            sides.clear()
+            terms.clear()
+            continue
+        if re.search(r"안\s*(?:샀|잡|들어|탐|삼)|(?:매수|진입)\s*(?:안|못|금지)", segment):
+            continue
+        if not re.search(ENTRY_ACTION, segment):
+            continue
+        for side, pattern in (("long", LONG_PRODUCT), ("short", SHORT_PRODUCT)):
+            if re.search(pattern, segment):
+                sides.add(side)
+                terms.append(side)
+        if not re.search(f"{LONG_PRODUCT}|{SHORT_PRODUCT}", segment) and re.search(r"매수했|추매|샀어|샀다", segment):
+            sides.add("long")
+            terms.append("매수")
+    if len(sides) > 1:
         return "mixed", terms
-    if long_hits:
-        return "long", terms
-    if short_hits:
-        return "short", terms
-    if _contains_any(text, ("관망", "현금", "포지션 없음")):
-        return "flat", ["관망"]
-    return "unknown", terms
+    return next(iter(sides), "unknown"), terms
 
 
 def _extract_emotion(text: str) -> tuple[str, list[str]]:
@@ -309,11 +298,14 @@ def _sarcasm(text: str, forecast: str, skeptical_hits: list[str]) -> tuple[bool,
 
 def analyze_message(message: ParsedMessage | str, author: str = "") -> AnalysisResult:
     text = message.text if isinstance(message, ParsedMessage) else str(message)
+    author = author or (message.author if isinstance(message, ParsedMessage) else "")
     text = text.strip()
+    mention_free = re.sub(r"@\S+", "", text)
     bot = (
-        _contains_any(text, BOT_MARKERS)
+        text in MEDIA_MESSAGES
         or "봇" in author.casefold()
-        or "실시간" in text
+        or "매수금액 / 평단" in text
+        or bool(re.search(r"상승\s*\d+\s*보합\s*\d+\s*하락\s*\d+", text))
     )
     quoted = (
         text.startswith(">")
@@ -321,24 +313,28 @@ def analyze_message(message: ParsedMessage | str, author: str = "") -> AnalysisR
         or "라고 했다" in text
         or "라던데" in text
         or "라고 하" in text
+        or "다고 하" in text
+        or "다던데" in text
     )
     bull_hits = _hits(text, BULLISH)
     bear_hits = _hits(text, BEARISH)
     skeptical_hits = _hits(text, SKEPTICAL)
     hope_hits = _hits(text, HOPEFUL)
     position, position_hits = _extract_position(text)
-    trade_hits = _hits(text, POSITION_TERMS)
+    trade_hits = _hits(mention_free, POSITION_TERMS)
     negated_bull_hits = _negated_hits(text, bull_hits)
     negated_bear_hits = _negated_hits(text, bear_hits)
     if negated_bull_hits:
         skeptical_hits.extend(f"부정된 {term}" for term in negated_bull_hits)
         bull_hits = [term for term in bull_hits if term not in negated_bull_hits]
     if negated_bear_hits:
-        bull_hits.extend(f"하락 부정 {term}" for term in negated_bear_hits)
         bear_hits = [term for term in bear_hits if term not in negated_bear_hits]
     skeptical_hits = list(dict.fromkeys(skeptical_hits))
     emotion, emotion_hits = _extract_emotion(text)
     forecast, forecast_hits = _forecast(text, bull_hits, bear_hits, skeptical_hits)
+    observed_flow = bool(FLOW_ACTOR.search(text))
+    if quoted or (observed_flow and not FORECAST_CUE.search(text)):
+        forecast, forecast_hits = "unknown", []
     target = _extract_target(text)
     horizon = _extract_horizon(text)
     sarcasm_flag, sarcasm_confidence, sarcasm_hits = _sarcasm(
@@ -350,6 +346,7 @@ def analyze_message(message: ParsedMessage | str, author: str = "") -> AnalysisR
         or position != "unknown"
         or trade_hits
         or hope_hits
+        or (observed_flow and bool(bull_hits or bear_hits or trade_hits))
         or (emotion != "unknown" and target != "general")
         or (sarcasm_flag and target != "general")
     )
@@ -358,7 +355,14 @@ def analyze_message(message: ParsedMessage | str, author: str = "") -> AnalysisR
     if bot:
         relevant = False
 
-    if forecast == "skeptical":
+    if bot or quoted:
+        stance, position = "unknown", "unknown"
+    elif (
+        (forecast in {"bullish", "euphoric"} and position == "short")
+        or (forecast in {"bearish", "skeptical"} and position == "long")
+    ):
+        stance = "mixed"
+    elif forecast == "skeptical":
         stance = "skeptical"
     elif forecast in ("mixed",) or position == "mixed":
         stance = "mixed"
@@ -399,9 +403,7 @@ def analyze_message(message: ParsedMessage | str, author: str = "") -> AnalysisR
     if bot:
         expression_types.append("bot")
 
-    positive = len(bull_hits) + (1 if position == "long" else 0)
-    negative = len(bear_hits) + len(skeptical_hits) + (1 if position == "short" else 0)
-    polarity_score = max(-1.0, min(1.0, (positive - negative) / 4.0))
+    polarity_score = {"bullish": 0.5, "euphoric": 1.0, "bearish": -0.5, "skeptical": -0.35}.get(stance, 0.0)
     evidence_count = len(
         set(bull_hits + bear_hits + skeptical_hits + hope_hits + position_hits + trade_hits)
     )

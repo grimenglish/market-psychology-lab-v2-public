@@ -155,3 +155,11 @@ def test_recent_reversal_is_not_reported_as_plain_optimism():
     assert stage["transition_code"] == "A1 재검증"
     assert stage["risk_code"] == "B3 회귀 위험"
     assert "재검증" in state["label"]
+
+
+def test_single_day_and_missing_data_do_not_assert_a_transition():
+    assert infer_intersection_state(infer_kostolany_stage([]))["label"] == "미관측"
+    stage = infer_kostolany_stage([{"day": "2026-12-04", "classified": 100, "bullish": 12, "bearish": 10}])
+    assert stage["momentum"] == 0
+    assert stage["transition_code"] == ""
+    assert infer_intersection_state(stage)["code"] == "M0"
