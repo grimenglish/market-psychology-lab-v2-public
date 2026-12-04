@@ -887,10 +887,17 @@ def _phase_evidence(row: dict[str, Any]) -> str:
     previous = row.get("prior_signal")
     direction = f'{float(row["recent_signal"]) * 100:+.1f}'
     reading = direction if previous is None else f'{previous * 100:+.1f} → {direction}'
-    qualifier = "방향이 약해 A·B 세부 단계는 미확정입니다." if row.get("stage_unclear") else str(row.get("risk_code") or "")
+    reason = row["reason"]
+    if row.get("stage_unclear"):
+        if row["negative"] > row["positive"]:
+            reason = f"하락·회의 발언이 더 많았습니다. 참여자별 방향 점수는 {direction}로 약세 신호가 약해 혼합·관망으로 읽었습니다."
+        elif row["positive"] > row["negative"]:
+            reason = f"상승·도취 발언이 더 많았지만 참여자별 방향 점수는 {direction}로, 상승 쪽으로 분류할 근거가 부족했습니다."
+        else:
+            reason = "상승·도취와 하락·회의 발언 수가 같고, 참여자별 방향도 약해 혼합·관망으로 읽었습니다."
     return f"""
     <div class="phase-evidence">
-      <p><strong>판단 근거</strong> · {html.escape(row["reason"])} {html.escape(qualifier)}</p>
+      <p><strong>판단 근거</strong> · {html.escape(reason)}</p>
       <div class="phase-figures">
         <span>상승·도취 <strong>{row['positive']:,}건</strong></span>
         <span>하락·회의 <strong>{row['negative']:,}건</strong></span>
@@ -981,6 +988,12 @@ def _kostolany_history_svg(
     right_curve = "M500 86 C555 103 627 157 672 220 C711 274 745 330 750 378 C767 446 747 494 710 524 C679 548 644 555 610 560 C572 566 535 570 500 570"
     current_label = html.escape(stage_label)
     path_content = movement or "<!-- 위치 유지 또는 단일 관측 -->"
+    comparison_caption = ""
+    if start and not movement:
+        left = html.escape(_history_day_label(start["day"]))
+        right = html.escape(_history_day_label(row["day"]))
+        caption = "단계 유지" if _egg_label(start) == stage_label else "판정 변화"
+        comparison_caption = f'<text x="500" y="478" text-anchor="middle" class="egg-stage-caption">{left} → {right} · {caption}</text>'
     return f"""
     <div class="theory-history-card">
       <h3>코스톨라니 달걀</h3>
@@ -999,7 +1012,7 @@ def _kostolany_history_svg(
         <text x="844" y="216" text-anchor="middle" class="history-label-blue">B1 조정</text><text x="844" y="245" text-anchor="middle" class="egg-stage-caption">둔화 점검</text>
         <text x="857" y="374" text-anchor="middle" class="history-label-blue">B2 동행</text><text x="857" y="403" text-anchor="middle" class="egg-stage-caption">약세 확인</text>
         <text x="846" y="510" text-anchor="middle" class="history-label-blue">B3 과장</text><text x="846" y="539" text-anchor="middle" class="egg-stage-caption">투매 관찰</text>
-        {path_content}{''.join(points)}
+        {path_content}{''.join(points)}{comparison_caption}
       </svg>
       {_phase_evidence(row)}
     </div>
