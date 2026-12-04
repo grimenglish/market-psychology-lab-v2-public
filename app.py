@@ -1503,6 +1503,22 @@ def _list_uploads_compat(repository: Any, owner_id: str) -> list[dict[str, Any]]
         )
 
 
+def _list_deletion_logs_compat(
+    repository: Any, owner_id: str, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Read deletion history from older cached repository objects safely."""
+    try:
+        return list(repository.list_deletion_logs(owner_id, limit=limit))
+    except AttributeError:
+        tables = repository.all_rows(owner_id)
+        rows = list(tables.get("deletion_log", []))
+        rows.sort(
+            key=lambda row: str(row.get("requested_at") or ""),
+            reverse=True,
+        )
+        return rows[:limit]
+
+
 def _render_storage_management(repository: Any, owner_id: str) -> None:
     st.subheader("저장 목록")
     st.caption(
@@ -1648,7 +1664,7 @@ def _render_storage_management(repository: Any, owner_id: str) -> None:
                 except Exception as exc:
                     st.error(f"삭제 실패: {exc}")
 
-    logs = repository.list_deletion_logs(owner_id, limit=20)
+    logs = _list_deletion_logs_compat(repository, owner_id, limit=20)
     if logs:
         with st.expander("최근 삭제 이력"):
             st.dataframe(
