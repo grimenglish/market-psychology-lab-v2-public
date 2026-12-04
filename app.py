@@ -40,6 +40,7 @@ PAGE_LABELS = {
     "review": "발언 검토",
     "participants": "참여자 추적",
     "data": "데이터 관리",
+    "guide": "사용법·투자 활용",
     "settings": "환경설정",
 }
 
@@ -202,6 +203,62 @@ def _inject_styles() -> None:
         .theory-history-card .history-blue-curve { fill: none; stroke: #3979ce; stroke-width: 8; stroke-linecap: round; }
         .theory-history-card .history-orange-path { fill: none; stroke: #df7b00; stroke-width: 4; stroke-dasharray: 8 8; opacity: .9; }
         .theory-history-card .history-foot { color: #858a90; font-size: .76rem; margin: .2rem 0 0; }
+        .history-current-card {
+            display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .7rem;
+            align-items: center; border: 1px solid #f1d4a8; border-radius: 16px;
+            background: linear-gradient(135deg, #fff9ef 0%, #fff 72%); padding: .72rem .85rem;
+            margin: .2rem 0 .65rem;
+        }
+        .history-current-badge {
+            display: inline-flex; align-items: center; justify-content: center; min-width: 4.2rem;
+            border-radius: 999px; background: #df7b00; color: #fff; font-size: .76rem; font-weight: 850;
+            padding: .36rem .55rem;
+        }
+        .history-current-main { min-width: 0; }
+        .history-current-main strong { color: #b76200; font-size: 1.02rem; margin-right: .4rem; }
+        .history-current-main span { color: #263b53; font-size: .88rem; font-weight: 800; }
+        .history-current-main p { color: #66768a; font-size: .76rem; line-height: 1.4; margin: .15rem 0 0; }
+        .history-current-date { color: #b76200; font-size: .76rem; font-weight: 850; white-space: nowrap; }
+        .history-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .55rem 0 .1rem; }
+        .history-legend-item {
+            display: inline-flex; align-items: center; gap: .28rem; border-radius: 999px;
+            background: #f6f8fb; border: 1px solid #e5e9ef; color: #53677e; font-size: .7rem; padding: .28rem .48rem;
+        }
+        .history-legend-item.current { background: #fff4e7; border-color: #f1d4a8; color: #b76200; font-weight: 800; }
+        .history-legend-dot { width: .45rem; height: .45rem; border-radius: 50%; background: #9b9da0; }
+        .history-legend-item.current .history-legend-dot { background: #df7b00; }
+        .usage-strip {
+            display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem;
+            border: 1px solid #d9e5f2; border-radius: 18px; background: #f8fbff;
+            padding: .75rem; margin: .85rem 0 1.25rem;
+        }
+        .usage-step { display: flex; gap: .48rem; align-items: flex-start; min-width: 0; }
+        .usage-step .number {
+            display: inline-flex; flex: 0 0 auto; width: 1.55rem; height: 1.55rem; align-items: center; justify-content: center;
+            border-radius: 50%; background: #2f6fed; color: #fff; font-size: .72rem; font-weight: 850;
+        }
+        .usage-step strong { display: block; color: var(--ink); font-size: .78rem; }
+        .usage-step span { display: block; color: var(--muted); font-size: .7rem; line-height: 1.35; margin-top: .12rem; }
+        .guide-hero { border: 1px solid #cfe0f5; border-radius: 24px; background: linear-gradient(135deg, #102a43 0%, #1e4c70 65%, #2f6fed 140%); color: #fff; padding: 1.35rem 1.45rem; margin-bottom: 1.15rem; }
+        .guide-hero h3 { color: #fff; font-size: 1.35rem; margin: 0 0 .4rem; }
+        .guide-hero p { color: #d8e8f5; font-size: .9rem; line-height: 1.55; margin: 0; max-width: 62rem; }
+        .guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin: .65rem 0 1.2rem; }
+        .guide-card { border: 1px solid var(--line); border-radius: 18px; background: #fff; padding: 1rem 1.05rem; box-shadow: 0 9px 22px rgba(16,42,67,.045); }
+        .guide-card .guide-number { color: #2f6fed; font-size: .72rem; font-weight: 850; letter-spacing: .08em; text-transform: uppercase; }
+        .guide-card h4 { color: var(--ink); font-size: 1rem; margin: .2rem 0 .35rem; }
+        .guide-card p, .guide-card li { color: #53677e; font-size: .82rem; line-height: 1.55; }
+        .guide-card p { margin: 0; }
+        .guide-card ul { margin: .45rem 0 0 1.1rem; padding: 0; }
+        .routine-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem; margin: .65rem 0 1.15rem; }
+        .routine-step { border: 1px solid #dfe8f2; border-radius: 15px; background: #fbfdff; padding: .75rem .8rem; }
+        .routine-step strong { display: block; color: var(--ink); font-size: .8rem; margin-bottom: .25rem; }
+        .routine-step span { display: block; color: #64758a; font-size: .74rem; line-height: 1.45; }
+        .guide-table { width: 100%; border-collapse: separate; border-spacing: 0; overflow: hidden; border: 1px solid #e2e8f0; border-radius: 14px; font-size: .78rem; }
+        .guide-table th, .guide-table td { padding: .62rem .7rem; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: top; }
+        .guide-table th { background: #f7faff; color: var(--ink); font-weight: 850; }
+        .guide-table td { color: #53677e; background: #fff; line-height: 1.45; }
+        .guide-table tr:last-child td { border-bottom: 0; }
+        .guide-warning { border: 1px solid #f2d39d; border-radius: 16px; background: #fff8e9; color: #72500d; padding: .85rem .95rem; font-size: .8rem; line-height: 1.55; margin: .7rem 0 1.1rem; }
         .history-table-note { color: #737980; font-size: .8rem; margin: .1rem 0 .5rem; }
         .flow-panel, .ai-brief-panel { border: 1px solid var(--line); border-radius: 22px; background: rgba(255,255,255,.9); box-shadow: 0 10px 26px rgba(16,42,67,.05); padding: 1rem 1.1rem; margin: .6rem 0 1.2rem; }
         .flow-source { color: var(--muted); font-size: .78rem; line-height: 1.45; }
@@ -221,6 +278,9 @@ def _inject_styles() -> None:
             .state-layout { grid-template-columns: 1fr; gap: .55rem; }
             .state-panel { padding: 1rem; }
             .axis-row { grid-template-columns: 1fr; }
+            .history-current-card { grid-template-columns: 1fr; gap: .35rem; }
+            .history-current-date { justify-self: start; }
+            .usage-strip, .routine-grid, .guide-grid { grid-template-columns: 1fr; }
         }
         </style>
         """,
@@ -750,6 +810,52 @@ def _kostolany_display_code(index: int) -> str:
     }.get(max(0, min(5, int(index))), "A1 후기")
 
 
+def _history_current_card(
+    code: str,
+    name: str,
+    detail: str,
+    date_label: str,
+) -> str:
+    safe_code = html.escape(str(code))
+    safe_name = html.escape(str(name))
+    safe_detail = html.escape(" ".join(str(detail).split())[:150])
+    safe_date = html.escape(str(date_label))
+    return f"""
+    <div class="history-current-card">
+      <span class="history-current-badge">현재 위치</span>
+      <div class="history-current-main">
+        <div><strong>{safe_code}</strong><span>{safe_name}</span></div>
+        <p>{safe_detail}</p>
+      </div>
+      <span class="history-current-date">{safe_date} 기준</span>
+    </div>
+    """
+
+
+def _history_date_badge(
+    x: float,
+    y: float,
+    day: str,
+    *,
+    current: bool = False,
+    dx: float = 0,
+    dy: float = -28,
+) -> str:
+    label = _history_day_label(str(day))
+    width = max(46, len(label) * 9 + 16)
+    box_x = x + dx - width / 2
+    box_y = y + dy - 15
+    fill = "#fff4e7" if current else "#f7f8fa"
+    stroke = "#f0c98e" if current else "#e4e7eb"
+    text_class = "history-date-current" if current else "history-date"
+    return (
+        f'<g pointer-events="none"><rect x="{box_x:.1f}" y="{box_y:.1f}" '
+        f'width="{width:.1f}" height="24" rx="12" fill="{fill}" stroke="{stroke}"/>'
+        f'<text x="{x + dx:.1f}" y="{box_y + 16:.1f}" text-anchor="middle" '
+        f'class="{text_class}">{html.escape(label)}</text></g>'
+    )
+
+
 def _kostolany_history_svg(
     history: list[dict[str, Any]],
     stage: dict[str, Any],
@@ -774,15 +880,23 @@ def _kostolany_history_svg(
         current = position == len(coords) - 1
         color = "#df7b00" if current else "#9b9da0" if position > 0 else "#3979ce"
         radius = 18 if current else 10
-        label_class = "history-date-current" if current else "history-date"
-        label_y = y - 23 if y > 450 else y + 29
-        date_label = _history_day_label(str(row.get("day", "")))
+        # Keep the plotted area clean: recent dates get badges, while every
+        # point still exposes its full date and state through the SVG title.
+        date_badge = ""
+        if position >= max(0, len(coords) - 5):
+            offsets = (-30, 31, -54, 55, -30, 31, -54, 55)
+            dy = offsets[position % len(offsets)]
+            if y + dy < 112:
+                dy = 31
+            if y + dy > 565:
+                dy = -30
+            dx = 38 if x < 470 else -38
+            date_badge = _history_date_badge(x, y, str(row.get("day", "")), current=current, dx=dx, dy=dy)
         points.append(
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
             f'stroke="#ffffff" stroke-width="4"><title>{html.escape(str(row.get("day", "")))} · '
             f'{html.escape(str(row.get("kostolany_name", "미관측")))}</title></circle>'
-            f'<text x="{x:.1f}" y="{label_y:.1f}" text-anchor="middle" class="{label_class}">'
-            f'{html.escape(date_label)}</text>'
+            f'{date_badge}'
         )
     current_index = int(stage.get("index", 1) or 1)
     current_state = infer_intersection_state(stage)
@@ -799,17 +913,22 @@ def _kostolany_history_svg(
     if len(reason) > 33:
         reason = reason[:31] + "…"
     reason = html.escape(reason)
+    current_date_label = _history_day_label(str(history[-1].get("day", ""))) if history else "-"
+    current_detail = f"{current_short} · {reason}"
     return f"""
     <div class="theory-history-card">
       <h3>4. 코스톨라니 관점 — {current_code}</h3>
-      <p class="history-subtitle">날짜별 누적 채팅 표본을 달걀 곡선 위에 표시합니다. 마지막 큰 점이 현재 추정 위치입니다.</p>
-      <svg viewBox="0 0 1000 650" role="img" aria-label="코스톨라니 관점 날짜별 위치 이동">
+      <p class="history-subtitle">날짜별 누적 채팅 표본을 달걀 곡선 위에 표시합니다. 주황색 큰 점이 현재 추정 위치이며, 날짜 배지는 최근 관측값입니다.</p>
+      {_history_current_card(current_code, current_name, current_detail, current_date_label)}
+      <svg viewBox="0 0 1000 620" role="img" aria-label="코스톨라니 관점 날짜별 위치 이동">
         <path d="M500 92 C360 112 250 240 250 370 C250 500 360 570 500 570 C640 570 750 500 750 370 C750 240 640 112 500 92Z" fill="#ffffff" stroke="#e9eaed" stroke-width="2"/>
         <path d="M500 92 C360 112 250 240 250 370 C250 500 360 570 500 570" class="history-red-curve"/>
         <path d="M500 92 C640 112 750 240 750 370 C750 500 640 570 500 570" class="history-blue-curve"/>
         <path d="M500 92 C392 126 290 240 278 365 C284 492 388 548 500 562" class="history-guide"/>
         <text x="500" y="48" text-anchor="middle" class="history-title">극단적 탐욕</text>
-        <text x="500" y="625" text-anchor="middle" class="history-note">극단적 공포 · 채팅 기반 추정</text>
+        <text x="500" y="326" text-anchor="middle" class="history-note">날짜별 채팅 심리 위치</text>
+        <text x="500" y="349" text-anchor="middle" class="history-note">주황색 큰 점 = 현재</text>
+        <text x="500" y="605" text-anchor="middle" class="history-note">극단적 공포 · 채팅 기반 추정</text>
         <text x="155" y="210" text-anchor="middle" class="history-label-red">A3 과장</text>
         <text x="150" y="365" text-anchor="middle" class="history-label-red">A2 동행</text>
         <text x="165" y="520" text-anchor="middle" class="history-label-red">A1 조정</text>
@@ -818,12 +937,6 @@ def _kostolany_history_svg(
         <text x="835" y="520" text-anchor="middle" class="history-label-blue">B3 과장</text>
         <polyline points="{path}" class="history-orange-path"/>
         {''.join(points)}
-        <text x="500" y="285" text-anchor="middle" class="history-current-small">현재 추정 위치</text>
-        <text x="500" y="325" text-anchor="middle" class="history-current">{current_code}</text>
-        <text x="500" y="365" text-anchor="middle" class="history-current-small">{current_name}</text>
-        <text x="500" y="400" text-anchor="middle" class="history-label">{current_short}</text>
-        <text x="500" y="430" text-anchor="middle" class="history-label">{reason}</text>
-        <text x="500" y="472" text-anchor="middle" class="history-label-orange">{html.escape(current_date)} 현재</text>
       </svg>
       <p class="history-foot">A/B 코드는 서비스가 채팅 심리를 설명하기 위해 만든 보조 코드이며, 가격 예측이나 매매 신호가 아닙니다.</p>
     </div>
@@ -849,14 +962,19 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
         current = position == len(coords) - 1
         color = "#df7b00" if current else "#9b9da0" if position > 0 else "#3979ce"
         radius = 18 if current else 10
-        label_class = "history-date-current" if current else "history-date"
-        label_y = y - 23 if y > 250 else y + 30
+        date_badge = ""
+        if position >= max(0, len(coords) - 5):
+            dy = -30 if position % 2 == 0 else 30
+            if y + dy < 92:
+                dy = 30
+            if y + dy > 422:
+                dy = -30
+            date_badge = _history_date_badge(x, y, str(row.get("day", "")), current=current, dy=dy)
         points.append(
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
             f'stroke="#ffffff" stroke-width="4"><title>{html.escape(str(row.get("day", "")))} · '
             f'{html.escape(str(row.get("templeton_stage", "회의")))}</title></circle>'
-            f'<text x="{x:.1f}" y="{label_y:.1f}" text-anchor="middle" class="{label_class}">'
-            f'{html.escape(_history_day_label(str(row.get("day", ""))))}</text>'
+            f'{date_badge}'
         )
     current = rows[-1] if rows else {}
     current_stage = html.escape(str(current.get("templeton_stage", "회의")))
@@ -865,17 +983,16 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
     return f"""
     <div class="theory-history-card">
       <h3>5. 존 템플턴 관점 — 회의에서 초기 낙관으로</h3>
-      <p class="history-subtitle">비관·회의·낙관·도취의 네 구간을 날짜별로 추적하고, 현재 점은 주황색으로 강조합니다.</p>
+      <p class="history-subtitle">비관·회의·낙관·도취의 네 구간을 날짜별로 추적합니다. 주황색 큰 점과 위의 현재 카드가 최신 판정입니다.</p>
+      {_history_current_card("T" + {"비관": "0", "회의": "1", "낙관": "2", "도취": "3"}.get(str(current.get("templeton_stage", "회의")), "1"), current_stage, "대화의 낙관·비관 온도를 네 구간으로 읽습니다.", current_date)}
       <svg viewBox="0 0 1000 520" role="img" aria-label="템플턴 관점 날짜별 심리 이동">
-        <rect x="{current_x - 95}" y="55" width="190" height="350" rx="18" fill="#fff4e7"/>
+        <rect x="{max(55, min(750, current_x - 95))}" y="55" width="190" height="350" rx="18" fill="#fff4e7"/>
         <path d="M100 365 C195 475 265 445 355 350 S620 95 885 140" class="history-red-curve"/>
         <line x1="{current_x}" y1="85" x2="{current_x}" y2="390" stroke="#df7b00" stroke-width="3" stroke-dasharray="9 8"/>
         <text x="155" y="458" text-anchor="middle" class="history-label">비관</text>
         <text x="385" y="458" text-anchor="middle" class="history-label">회의</text>
         <text x="615" y="458" text-anchor="middle" class="history-label">낙관</text>
         <text x="835" y="458" text-anchor="middle" class="history-label">도취</text>
-        <text x="{current_x}" y="86" text-anchor="middle" class="history-label-orange">{html.escape(current_date)} 현재</text>
-        <text x="{current_x}" y="116" text-anchor="middle" class="history-label-orange">{current_stage}</text>
         <polyline points="{path}" class="history-orange-path"/>
         {''.join(points)}
       </svg>
@@ -908,14 +1025,20 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
             f'stroke="{line_color}" stroke-width="{4 if current else 3}" opacity=".95"/>'
         )
         radius = 20 if current else 11
-        label_class = "history-date-current" if current else "history-date"
-        label_y = y + 40 if y < 350 else y - 25
+        date_badge = ""
+        if position >= max(0, len(coords) - 5):
+            dy = -30 if y > 300 else 30
+            if y + dy < 95:
+                dy = 30
+            if y + dy > 450:
+                dy = -30
+            dx = 32 if x <= 500 else -32
+            date_badge = _history_date_badge(x, y, str(row.get("day", "")), current=current, dx=dx, dy=dy)
         points.append(
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}" '
             f'stroke="#ffffff" stroke-width="4"><title>{html.escape(str(row.get("day", "")))} · '
             f'{html.escape(str(row.get("marks_stage", "중립·균형")))}</title></circle>'
-            f'<text x="{x:.1f}" y="{label_y:.1f}" text-anchor="middle" class="{label_class}">'
-            f'{html.escape(_history_day_label(str(row.get("day", ""))))}</text>'
+            f'{date_badge}'
         )
     current = rows[-1] if rows else {}
     current_value = float(current.get("marks_pendulum", 0.0) or 0.0)
@@ -925,7 +1048,8 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
     return f"""
     <div class="theory-history-card">
       <h3>6. 하워드 막스 관점 — 심리 회복과 위험 선호의 시차</h3>
-      <p class="history-subtitle">극단적 공포와 탐욕 사이에서 진자가 날짜별로 어느 쪽으로 움직였는지 보여줍니다.</p>
+      <p class="history-subtitle">극단적 공포와 탐욕 사이에서 진자가 날짜별로 어느 쪽으로 움직였는지 보여줍니다. 현재 판정은 위 카드에서 읽습니다.</p>
+      {_history_current_card("H" + ("+" if current_value >= 12 else "-" if current_value <= -12 else "0"), current_stage, "진자가 오른쪽이면 위험선호, 왼쪽이면 위험회피 쪽입니다.", current_date)}
       <svg viewBox="0 0 1000 520" role="img" aria-label="하워드 막스 관점 날짜별 위험 선호 진자 이동">
         <path d="M120 150 Q500 720 880 150" class="history-guide"/>
         <line x1="500" y1="70" x2="500" y2="445" stroke="#d4d5d8" stroke-width="2" stroke-dasharray="8 8"/>
@@ -935,8 +1059,6 @@ def _marks_history_svg(history: list[dict[str, Any]]) -> str:
         <text x="145" y="482" text-anchor="middle" class="history-label">위험회피</text>
         <text x="500" y="482" text-anchor="middle" class="history-label">중립</text>
         <text x="855" y="482" text-anchor="middle" class="history-label">위험선호</text>
-        <text x="{current_x:.1f}" y="{max(38, current_y - 42):.1f}" text-anchor="middle" class="history-label-orange">{html.escape(current_date)} 현재</text>
-        <text x="{current_x:.1f}" y="{max(65, current_y - 15):.1f}" text-anchor="middle" class="history-label-orange">{current_stage}</text>
         {''.join(lines)}
         {''.join(points)}
       </svg>
@@ -1648,6 +1770,20 @@ def _render_upload_dropzone(
             )
 
 
+def _render_usage_strip() -> None:
+    st.markdown(
+        """
+        <div class="usage-strip" aria-label="앱 사용 순서">
+          <div class="usage-step"><span class="number">1</span><div><strong>표본 만들기</strong><span>롱·숏·종목방을 분리하세요.</span></div></div>
+          <div class="usage-step"><span class="number">2</span><div><strong>TXT 누적 분석</strong><span>전체 내보내기도 새 메시지만 저장합니다.</span></div></div>
+          <div class="usage-step"><span class="number">3</span><div><strong>3관점 교집합 확인</strong><span>현재 코드와 날짜별 이동을 함께 봅니다.</span></div></div>
+          <div class="usage-step"><span class="number">4</span><div><strong>수급과 교차검증</strong><span>원클릭 시장 흐름으로 가설을 확인합니다.</span></div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_dashboard(repository: Any, owner_id: str) -> None:
     _page_header(
         "MARKET PSYCHOLOGY LAB",
@@ -1665,6 +1801,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
         unsafe_allow_html=True,
     )
     _render_upload_dropzone(repository, owner_id, key_prefix="dashboard_upload", compact=True)
+    _render_usage_strip()
     st.markdown('<div class="section-label">현재 표본 요약</div>', unsafe_allow_html=True)
     source_id = _source_selector(repository, owner_id, key="dashboard_source")
     overview = repository.overview(owner_id, source_id)
@@ -2233,6 +2370,116 @@ def render_data(repository: Any, owner_id: str) -> None:
             st.warning(repository.last_error)
 
 
+def render_guide(repository: Any, owner_id: str) -> None:
+    _page_header(
+        "HOW TO USE",
+        "사용법·투자 활용",
+        "채팅 심리와 공개 수급을 한쪽 결론이 아니라 검증 가능한 가설로 사용하는 방법입니다.",
+    )
+    st.markdown(
+        """
+        <div class="guide-hero">
+          <h3>이 앱은 매수·매도 신호가 아니라 ‘심리와 수급의 교차검증판’입니다.</h3>
+          <p>대화가 어느 쪽으로 기울었는지, 그 기울기가 며칠 이어졌는지, 실제 공개 수급과 함께 움직였는지를 분리해서 봅니다. 한 번의 코드보다 표본 수·확실성·반대 근거를 먼저 확인하세요.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="section-label">1. 처음 사용할 때</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div class="guide-grid">
+          <article class="guide-card">
+            <div class="guide-number">Step 01</div>
+            <h4>방을 먼저 분리합니다</h4>
+            <p>롱방·숏방·일반방·종목방을 한 표본에 섞지 마세요. 같은 사람의 말도 방의 목적에 따라 편향이 달라집니다.</p>
+          </article>
+          <article class="guide-card">
+            <div class="guide-number">Step 02</div>
+            <h4>TXT는 기간별로 누적합니다</h4>
+            <p>카카오톡 전체 내보내기를 다시 올려도 기존 메시지는 중복 저장하지 않습니다. 같은 시각의 실제 반복 발언은 별도로 보존합니다.</p>
+          </article>
+          <article class="guide-card">
+            <div class="guide-number">Step 03</div>
+            <h4>현재 코드보다 표본을 봅니다</h4>
+            <p>A1·A2 같은 코드는 대화 집계를 설명하기 위한 보조 코드입니다. 분류 표본이 적거나 확실성이 낮으면 관망으로 해석하세요.</p>
+          </article>
+          <article class="guide-card">
+            <div class="guide-number">Step 04</div>
+            <h4>원클릭 수급을 마지막에 누릅니다</h4>
+            <p>채팅 심리를 먼저 읽고, 코스피 수급·선물·나스닥·환율·VIX를 가져와 같은 방향인지 다른 방향인지 비교합니다.</p>
+          </article>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="section-label">2. 장전 10분 점검 루틴</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div class="routine-grid">
+          <div class="routine-step"><strong>① 밤사이 환경</strong><span>나스닥100 선물·S&P500 선물·원/달러·VIX·미국 10년물을 먼저 봅니다.</span></div>
+          <div class="routine-step"><strong>② 국내 수급</strong><span>코스피 외국인·기관·개인과 기관 세부, 코스피200 선물 누적을 확인합니다.</span></div>
+          <div class="routine-step"><strong>③ 대화와 비교</strong><span>대화의 A/T/H 위치가 수급과 같은 방향인지, 서로 경고하는지 기록합니다.</span></div>
+          <div class="routine-step"><strong>④ 행동 기준</strong><span>확인·축소·대기 세 시나리오와 손실 제한 기준을 미리 정한 뒤 판단합니다.</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="section-label">3. 대시보드 읽는 순서</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <table class="guide-table">
+          <thead><tr><th>순서</th><th>화면</th><th>읽을 질문</th><th>다음 행동</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>현재 통합 코드</td><td>세 관점의 공통 신호인가, 표본 부족인가?</td><td>확실성·분류 표본을 확인</td></tr>
+            <tr><td>2</td><td>코스톨라니 달걀</td><td>심리가 축적·확산·과열·투매 중 어디로 이동하는가?</td><td>최근 점과 과거 점의 방향을 비교</td></tr>
+            <tr><td>3</td><td>템플턴 곡선</td><td>회의에서 낙관으로 넘어가는가, 이미 도취인가?</td><td>추격 여부와 반대 시나리오를 점검</td></tr>
+            <tr><td>4</td><td>하워드 막스 진자</td><td>위험선호가 가격보다 앞서거나 뒤처지는가?</td><td>포지션 크기와 실패 시 대응을 설계</td></tr>
+            <tr><td>5</td><td>시장 흐름</td><td>채팅 심리와 실제 수급이 며칠 연속 일치하는가?</td><td>하루 수치만으로 결론 내리지 않기</td></tr>
+          </tbody>
+        </table>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="section-label">4. 코드 빠른 해석</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <table class="guide-table">
+          <thead><tr><th>축</th><th>코드</th><th>뜻</th><th>주의할 점</th></tr></thead>
+          <tbody>
+            <tr><td>코스톨라니</td><td>A1·A2</td><td>초기 기대·상승 확산</td><td>상승 가능성과 확신은 다릅니다.</td></tr>
+            <tr><td>코스톨라니</td><td>A3·B1~B3</td><td>과열·조정·하락 확산</td><td>공포 또는 탐욕이 실제 훼손인지 분리합니다.</td></tr>
+            <tr><td>템플턴</td><td>T0~T3</td><td>비관 → 회의 → 낙관 → 도취</td><td>도취일수록 기대가 가격에 반영됐는지 확인합니다.</td></tr>
+            <tr><td>하워드 막스</td><td>H-·H0·H+</td><td>위험회피·중립·위험선호</td><td>위험선호가 높아도 손실 가능성은 사라지지 않습니다.</td></tr>
+          </tbody>
+        </table>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        """
+        <div class="guide-warning"><b>반드시 지킬 원칙</b><br>
+        표본이 적은 날, 비꼼 의심 발언이 많은 날, 장중 잠정 수급만 있는 날에는 결론의 확실성을 낮춰 보세요. 무료 공개 코스피200 값은 실제 KRX 야간선물 체결값이 아닌 대체 참고값이며, 이 앱은 자동주문·개인 맞춤 투자자문을 제공하지 않습니다.</div>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.expander("추천 기록 양식", expanded=False):
+        st.markdown(
+            """
+            **오늘의 가설**: 채팅 심리 / 국내 수급 / 밤사이 해외 흐름이 같은 방향인가?
+
+            **반대 근거**: 외국인·기관·선물 중 어느 항목이 반대인가? 표본의 비꼼·혼합 발언을 제외해도 같은가?
+
+            **행동 기준**: 확인되면 무엇을 할지, 틀리면 어디서 줄일지, 아무것도 하지 않을 조건은 무엇인지 먼저 적습니다.
+            """
+        )
+
+
 def render_settings(repository: Any, owner_id: str) -> None:
     _page_header(
         "PRIVACY & SYSTEM",
@@ -2354,6 +2601,8 @@ def main() -> None:
         render_participants(repository, owner_id)
     elif page == "데이터 관리":
         render_data(repository, owner_id)
+    elif page == "사용법·투자 활용":
+        render_guide(repository, owner_id)
     else:
         render_settings(repository, owner_id)
 
