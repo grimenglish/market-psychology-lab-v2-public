@@ -340,6 +340,7 @@ def get_repository(
     repository_version: str = "retention-delete-1",
 ) -> Any:
     credentials: dict[str, Any] | str = credentials_json
+    sheets_error = ""
     if spreadsheet_id and credentials:
         try:
             if credentials_json.lstrip().startswith("{"):
@@ -351,8 +352,12 @@ def get_repository(
                 cache_path=db_path,
                 pseudonym_secret=pseudonym_secret or None,
             )
-        except Exception:
-            st.session_state["sheets_init_error"] = "Google Sheets 인증 또는 초기 동기화에 실패했습니다."
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            status_code = getattr(response, "status_code", None)
+            sheets_error = type(exc).__name__
+            if isinstance(status_code, int):
+                sheets_error = f"{sheets_error} · HTTP {status_code}"
         else:
             repository.local.refresh_rules(owner_id)
             return repository
@@ -360,6 +365,7 @@ def get_repository(
         db_path,
         pseudonym_secret=pseudonym_secret or None,
     )
+    repository.sheets_init_error = sheets_error
     repository.refresh_rules(owner_id)
     return repository
 
@@ -396,7 +402,8 @@ def _get_context() -> tuple[Any, str]:
         pseudonym_secret,
         repository_version=ANALYZER_VERSION,
     )
-    if not _repository_connection_alive(repository):
+    retry_sheets = st.session_state.pop("retry_sheets_connection", False)
+    if retry_sheets or not _repository_connection_alive(repository):
         # Streamlit may retain a resource whose sqlite connection was closed
         # while the app process was hot-reloading. Clear only that resource;
         # the database file and remote data remain untouched.
@@ -447,7 +454,7 @@ def _backend_status(repository: Any) -> None:
         else:
             st.success("Google Sheets에 연결됨. 로컬 SQLite 캐시도 함께 사용합니다.")
     else:
-        init_error = st.session_state.get("sheets_init_error")
+        init_error = getattr(repository, "sheets_init_error", "")
         if init_error:
             st.warning(
                 "Google Sheets 연결에 실패해 임시 로컬 SQLite 모드로 동작 중입니다.\n\n"
@@ -2811,6 +2818,10 @@ def render_settings(repository: Any, owner_id: str) -> None:
     st.write(f"현재 작업자 식별자: {owner_id}")
     sheets_id_present = bool(str(_secret("GOOGLE_SHEETS_ID", "") or "").strip())
     service_account_present = bool(_credentials())
+    if sheets_id_present and service_account_present and not isinstance(repository, GoogleSheetsRepository):
+        if st.button("Google Sheets 연결 다시 시도"):
+            st.session_state["retry_sheets_connection"] = True
+            st.rerun()
     if not sheets_id_present or not service_account_present:
         missing = []
         if not sheets_id_present:
