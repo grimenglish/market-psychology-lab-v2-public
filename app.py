@@ -365,6 +365,12 @@ def _backend_status(repository: Any) -> None:
         else:
             st.success("Google Sheets에 연결됨. 로컬 SQLite 캐시도 함께 사용합니다.")
     else:
+        init_error = st.session_state.get("sheets_init_error")
+        if init_error:
+            st.warning(
+                "Google Sheets 연결에 실패해 임시 로컬 SQLite 모드로 동작 중입니다.\n\n"
+                f"연결 오류: {init_error}"
+            )
         st.info(
             "현재 로컬 SQLite 모드입니다. Google Sheets를 쓰려면 GOOGLE_SHEETS_ID와 "
             "gcp_service_account Secrets를 설정하세요."

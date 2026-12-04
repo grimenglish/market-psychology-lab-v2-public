@@ -423,6 +423,21 @@ class GoogleSheetsRepository:
                     for row in self.client.read_records("Deletion_Log")
                 ],
             }
+
+            # A freshly created Google Sheet contains headers but no owner
+            # rows.  Restoring that empty snapshot would erase a populated
+            # local cache before ``push_missing_local`` gets a chance to
+            # migrate it.  Treat an empty/foreign-owner snapshot as a first
+            # connection instead; the local cache is then uploaded below.
+            has_owner_rows = any(
+                str(row.get("owner_id", "")) == self.owner_id
+                for rows in tables.values()
+                for row in rows
+            )
+            if not has_owner_rows:
+                self.last_error = None
+                return
+
             self.local.restore_json({"tables": tables}, self.owner_id)
             self.last_error = None
         except Exception as exc:
