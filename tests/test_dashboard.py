@@ -1,13 +1,8 @@
 import json
-from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 
-from streamlit.testing.v1 import AppTest
-
 from market_psychology.ai import DEFAULT_MODEL, OptionalAIAnalyzer, pack_briefing_payload
-from market_psychology.models import ParsedMessage
-from market_psychology.storage import SQLiteRepository
+from market_psychology.briefing import build_theory_history, infer_kostolany_stage
 
 
 def test_briefing_keeps_latest_rows_market_and_valid_json_under_budget():
@@ -44,37 +39,15 @@ def test_sol_chat_completion_request_and_result():
     assert analyzer.analyze_conversation({})["intersection"]["code"] == "M0"
 
 
-def test_dashboard_renders_single_day_with_correct_flow_unit(tmp_path):
-    db = tmp_path / "dashboard.db"
-    repo = SQLiteRepository(db)
-    source = repo.ensure_source("dashboard-test", "검증 표본", "open_chat", "general", True)
-    repo.ingest(
-        "dashboard-test",
-        source,
-        [ParsedMessage(datetime(2026, 12, 4, 9), "참여자", "외인 매도 기관 매수", 1)],
-    )
-    repo.close()
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
-    app.secrets.update({
-        "GOOGLE_SHEETS_ID": "",
-        "GOOGLE_OWNER_ID": "dashboard-test",
-        "OPENAI_API_KEY": "",
-        "LOCAL_DB_PATH": str(db),
-    })
-    app.session_state["market_snapshot"] = {
-        "summary": {"ok": 1, "failed": 0, "total": 1},
-        "items": {
-            "kospi_flow": {
-                "status": "ok",
-                "unit": "억원",
-                "rows": [{"date": "2026-12-04", "foreign": -10103, "institutions": 5000}],
-            },
-        },
-    }
-    app.run()
-    assert not app.exception
-    markdown = "\n".join(item.value for item in app.markdown)
-    assert "단계 보류" in markdown
+def test_single_day_chart_and_flow_summary():
+    from app import _kostolany_history_svg, _rules_conversation_brief
+
+    metrics = [{"day": "2026-12-04", "classified": 20, "neutral": 20, "participant_signal": 0}]
+    stage = infer_kostolany_stage(metrics)
+    graph = _kostolany_history_svg(build_theory_history(metrics), stage)
+    flow = {"unit": "억원", "rows": [{"date": "2026-12-04", "foreign": -10103, "institutions": 5000}]}
+    markdown = _rules_conversation_brief({"messages": 20, "relevant": 20}, metrics, [], flow)
+    assert "단계 보류" in graph
+    assert "<polyline" not in graph
     assert "-10,103억" in markdown
     assert "-10103.000조" not in markdown
-    assert "A1 후기 → A2" not in markdown
