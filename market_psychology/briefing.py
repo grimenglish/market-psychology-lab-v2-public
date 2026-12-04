@@ -562,7 +562,7 @@ def build_theory_history(
     """
 
     ordered = sorted(
-        [row for row in metrics if str(row.get("day", ""))],
+        [row for row in metrics if row.get("day") and row.get("classified")],
         key=lambda row: str(row.get("day", "")),
     )
     if not ordered or limit <= 0:

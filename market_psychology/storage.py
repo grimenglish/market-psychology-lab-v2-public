@@ -782,19 +782,35 @@ class SQLiteRepository:
             args.append(source_kind)
         rows = self.connection.execute(
             f"""
-            SELECT substr(m.event_at, 1, 10) AS day, a.stance,
+            SELECT substr(m.event_at, 1, 10) AS day, m.author_key, a.stance,
                    COUNT(*) AS count, AVG(a.confidence) AS confidence,
-                   AVG(a.polarity_score) AS polarity
+                   AVG(a.polarity_score) AS polarity,
+                   SUM(a.position = 'long') AS long_count,
+                   SUM(a.position = 'short') AS short_count,
+                   SUM(a.position = 'mixed') AS mixed_position_count,
+                   SUM(a.position = 'flat') AS flat_count,
+                   SUM(a.is_quote = 1) AS quote_count,
+                   SUM(a.sarcasm_flag = 1) AS sarcasm_count,
+                   SUM(a.expression_types LIKE '%trade_action%') AS trade_action_count,
+                   SUM(CASE WHEN a.is_quote = 0 THEN
+                       CASE a.stance
+                           WHEN 'bullish' THEN 1.0 WHEN 'euphoric' THEN 1.0
+                           WHEN 'bearish' THEN -1.0 WHEN 'skeptical' THEN -0.65
+                           ELSE 0.0 END * a.confidence
+                           * CASE WHEN a.sarcasm_flag = 1 THEN 0.35 ELSE 1.0 END
+                       ELSE 0.0 END) AS participant_weight
             FROM messages m
             JOIN analyses a ON a.message_id = m.id
             JOIN sources s ON s.id = m.source_id
             WHERE {' AND '.join(where)}
-            GROUP BY day, a.stance
+            GROUP BY day, m.author_key, a.stance
             ORDER BY day
             """,
             args,
         ).fetchall()
         grouped: dict[str, dict[str, Any]] = {}
+        people: dict[str, dict[str, list[float]]] = defaultdict(dict)
+        counts = ("long_count", "short_count", "mixed_position_count", "flat_count", "quote_count", "sarcasm_count", "trade_action_count")
         for row in rows:
             day = str(row["day"])
             item = grouped.setdefault(
@@ -815,96 +831,33 @@ class SQLiteRepository:
             )
             stance = str(row["stance"])
             count = int(row["count"])
-            item[stance] = item.get(stance, 0) + count
+            if stance in {"bearish", "skeptical", "neutral", "bullish", "euphoric", "mixed", "hope", "unknown"}:
+                item[stance] = item.get(stance, 0) + count
             item["classified"] += count
             item["confidence"] += float(row["confidence"] or 0) * count
             item["polarity"] += float(row["polarity"] or 0) * count
+            for key in counts:
+                item[key] = item.get(key, 0) + int(row[key] or 0)
+            person = people[day].setdefault(str(row["author_key"]), [0, 0.0])
+            person[0] += count - int(row["quote_count"] or 0)
+            person[1] += float(row["participant_weight"] or 0.0)
+            if stance in {"bullish", "euphoric", "bearish", "skeptical"}:
+                key = "bullish_weight" if stance in {"bullish", "euphoric"} else "bearish_weight"
+                item[key] = item.get(key, 0.0) + float(row["confidence"] or 0) * count
         for item in grouped.values():
             denominator = item["classified"] or 1
             item["confidence"] = round(item["confidence"] / denominator, 4)
             item["polarity"] = round(item["polarity"] / denominator, 4)
-
-        # Keep forecast/stance counts separate from position and context
-        # signals.  The old dashboard treated every bullish word as an
-        # equivalent vote, which made a room full of "롱 손절" or "외인 매도"
-        # look bullish merely because the word 롱/매수 appeared somewhere.
-        context_rows = self.connection.execute(
-            f"""
-            SELECT substr(m.event_at, 1, 10) AS day,
-                   COUNT(DISTINCT m.author_key) AS authors,
-                   SUM(CASE WHEN a.position = 'long' THEN 1 ELSE 0 END) AS long_count,
-                   SUM(CASE WHEN a.position = 'short' THEN 1 ELSE 0 END) AS short_count,
-                   SUM(CASE WHEN a.position = 'mixed' THEN 1 ELSE 0 END) AS mixed_position_count,
-                   SUM(CASE WHEN a.position = 'flat' THEN 1 ELSE 0 END) AS flat_count,
-                   SUM(CASE WHEN a.is_quote = 1 THEN 1 ELSE 0 END) AS quote_count,
-                   SUM(CASE WHEN a.sarcasm_flag = 1 THEN 1 ELSE 0 END) AS sarcasm_count,
-                   SUM(CASE WHEN a.expression_types LIKE '%trade_action%' THEN 1 ELSE 0 END) AS trade_action_count,
-                   SUM(CASE WHEN a.stance IN ('bullish', 'euphoric') THEN a.confidence ELSE 0 END) AS bullish_weight,
-                   SUM(CASE WHEN a.stance IN ('bearish', 'skeptical') THEN a.confidence ELSE 0 END) AS bearish_weight
-            FROM messages m
-            JOIN analyses a ON a.message_id = m.id
-            JOIN sources s ON s.id = m.source_id
-            WHERE {' AND '.join(where)}
-            GROUP BY day
-            ORDER BY day
-            """,
-            args,
-        ).fetchall()
-        for row in context_rows:
-            day = str(row["day"])
-            item = grouped.setdefault(day, {"day": day})
-            item.update(
-                {
-                    "authors": int(row["authors"] or 0),
-                    "long_count": int(row["long_count"] or 0),
-                    "short_count": int(row["short_count"] or 0),
-                    "mixed_position_count": int(row["mixed_position_count"] or 0),
-                    "flat_count": int(row["flat_count"] or 0),
-                    "quote_count": int(row["quote_count"] or 0),
-                    "sarcasm_count": int(row["sarcasm_count"] or 0),
-                    "trade_action_count": int(row["trade_action_count"] or 0),
-                    "bullish_weight": round(float(row["bullish_weight"] or 0), 4),
-                    "bearish_weight": round(float(row["bearish_weight"] or 0), 4),
-                }
-            )
-        author_rows = self.connection.execute(
-            f"""
-            SELECT day, AVG(direction) AS participant_signal
-            FROM (
-                SELECT substr(m.event_at, 1, 10) AS day, m.author_key,
-                       AVG(CASE a.stance
-                           WHEN 'bullish' THEN 1.0 WHEN 'euphoric' THEN 1.0
-                           WHEN 'bearish' THEN -1.0 WHEN 'skeptical' THEN -0.65
-                           ELSE 0.0 END * CASE WHEN a.sarcasm_flag = 1 THEN 0.35 ELSE 1.0 END
-                           * a.confidence) AS direction
-                FROM messages m
-                JOIN analyses a ON a.message_id = m.id
-                JOIN sources s ON s.id = m.source_id
-                WHERE {' AND '.join(where)} AND a.is_quote = 0
-                GROUP BY day, m.author_key
-            )
-            GROUP BY day
-            """,
-            args,
-        ).fetchall()
-        for row in author_rows:
-            grouped[row["day"]]["participant_signal"] = round(row["participant_signal"], 4)
-        for item in grouped.values():
-            classified = int(item.get("classified", 0) or 0)
-            item.setdefault("authors", 0)
-            item.setdefault("long_count", 0)
-            item.setdefault("short_count", 0)
-            item.setdefault("mixed_position_count", 0)
-            item.setdefault("flat_count", 0)
-            item.setdefault("quote_count", 0)
-            item.setdefault("sarcasm_count", 0)
-            item.setdefault("trade_action_count", 0)
+            participants = people[item["day"]]
+            person_signals = [weight / count for count, weight in participants.values() if count]
+            item["authors"] = len(participants)
+            item["participant_signal"] = round(sum(person_signals) / max(1, len(person_signals)), 4)
             item.setdefault("bullish_weight", 0.0)
             item.setdefault("bearish_weight", 0.0)
-            item["quote_rate"] = round(item["quote_count"] / max(1, classified), 4)
-            item["sarcasm_rate"] = round(item["sarcasm_count"] / max(1, classified), 4)
+            item["quote_rate"] = round(item["quote_count"] / denominator, 4)
+            item["sarcasm_rate"] = round(item["sarcasm_count"] / denominator, 4)
             item["position_balance"] = round(
-                (item["long_count"] - item["short_count"]) / max(1, classified),
+                (item["long_count"] - item["short_count"]) / denominator,
                 4,
             )
         return list(grouped.values())

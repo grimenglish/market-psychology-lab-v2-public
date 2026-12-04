@@ -25,6 +25,12 @@ def test_refresh_keeps_reviewed_rows_and_reclassifies_older_rows(tmp_path):
     assert updated["position"] == "unknown"
     assert updated["analyzer_version"] == ANALYZER_VERSION
     assert repo.overview("owner")["messages"] == 2
+    metrics = repo.daily_metrics("owner")
+    assert len(metrics) == 1
+    assert metrics[0]["classified"] == repo.overview("owner")["relevant"] == 2
+    assert metrics[0]["neutral"] == 1
+    assert metrics[0]["mixed"] == 1
+    assert metrics[0]["participant_signal"] == 0
     repo.close()
 
 

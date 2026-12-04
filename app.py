@@ -1027,8 +1027,7 @@ def _kostolany_history_svg(
         <text x="845" y="210" text-anchor="middle" class="history-label-blue">B1 조정</text>
         <text x="850" y="365" text-anchor="middle" class="history-label-blue">B2 동행</text>
         <text x="835" y="520" text-anchor="middle" class="history-label-blue">B3 과장</text>
-        {f'<polyline points="{path}" class="history-orange-path"/>' if len(coords) > 1 else ''}
-        {''.join(points)}
+        {f'<polyline points="{path}" class="history-orange-path"/>' if len(coords) > 1 else '<!-- 단일 관측점 -->'}{''.join(points)}
       </svg>
       <p class="history-foot">A/B 코드는 서비스가 채팅 심리를 설명하기 위해 만든 보조 코드이며, 가격 예측이나 매매 신호가 아닙니다.</p>
     </div>
