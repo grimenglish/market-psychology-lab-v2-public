@@ -19,7 +19,7 @@ from market_psychology.briefing import (
 )
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
-from market_psychology.market_data import fetch_kospi_investor_flow
+from market_psychology.market_data import fetch_market_snapshot
 from market_psychology.parser import parse_kakao_bytes
 from market_psychology.storage import SQLiteRepository, sha256_bytes
 
@@ -1010,63 +1010,258 @@ def _render_investor_briefing(
     return profiles
 
 
-def _render_kospi_flow() -> dict[str, Any] | None:
-    """Render an explicit, user-triggered current-to-date KOSPI flow fetch."""
+def _format_market_price(item: dict[str, Any]) -> str:
+    latest = item.get("latest") or {}
+    price = latest.get("price")
+    if price is None:
+        return "미관측"
+    unit = str(item.get("unit", "pt"))
+    try:
+        number = float(price)
+    except (TypeError, ValueError):
+        return str(price)
+    if unit == "원":
+        return f"{number:,.1f}원"
+    if unit == "%":
+        return f"{number:,.2f}%"
+    if unit == "지수":
+        return f"{number:,.2f}"
+    return f"{number:,.2f}pt"
 
-    st.markdown('<div class="section-label">현재까지 코스피 수급</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="flow-panel"><div class="flow-source">사용자가 버튼을 눌렀을 때만 공개 읽기 전용 수급표를 가져옵니다. 최신 거래일은 장중 잠정치일 수 있으며, 선물·옵션·NXT는 포함하지 않습니다.</div></div>',
-        unsafe_allow_html=True,
-    )
-    if st.button(
-        "현재까지·당일 코스피 수급 긁어오기",
-        key="fetch_kospi_flow",
-        type="primary",
-        use_container_width=True,
-    ):
-        with st.spinner("최신 코스피 투자자별 수급을 가져오는 중입니다..."):
-            try:
-                st.session_state["kospi_flow"] = fetch_kospi_investor_flow(limit=30)
-                st.session_state.pop("kospi_flow_error", None)
-            except Exception:
-                st.session_state["kospi_flow"] = None
-                st.session_state["kospi_flow_error"] = (
-                    "공개 수급 원본을 읽지 못했습니다. 잠시 후 다시 시도하거나 원본 페이지에서 확인해 주세요."
-                )
-    flow = st.session_state.get("kospi_flow")
-    if not flow:
-        if st.session_state.get("kospi_flow_error"):
-            st.error(st.session_state["kospi_flow_error"])
-        else:
-            st.info("버튼을 누르면 최신 거래일과 최근 30거래일의 외국인·기관·개인 수급을 표시합니다.")
+
+def _format_market_delta(item: dict[str, Any]) -> str | None:
+    latest = item.get("latest") or {}
+    change_pct = latest.get("change_pct")
+    if change_pct is None:
+        return None
+    try:
+        return f"{float(change_pct):+.2f}%"
+    except (TypeError, ValueError):
         return None
 
-    rows = list(flow.get("rows", []))
-    latest = rows[-1] if rows else {}
-    st.markdown(
-        f'<div class="flow-panel"><div class="flow-latest">최신 거래일 {html.escape(str(latest.get("date", "미관측")))} · 단위: 조원 순매수</div><div class="flow-source">{html.escape(str(flow.get("source", "공개 데이터")))} · <a href="{html.escape(str(flow.get("source_url", "")))}" target="_blank">원본 열기</a><br>가져온 시각(UTC) {html.escape(str(flow.get("fetched_at_utc", "")))} · 당일 값은 잠정치일 수 있습니다.</div></div>',
-        unsafe_allow_html=True,
-    )
-    latest_columns = st.columns(4)
-    latest_labels = (
-        ("외국인", "foreign"),
-        ("기관", "institutions"),
-        ("개인", "individuals"),
-        ("연기금", "pension"),
-    )
-    for column, (label, key) in zip(latest_columns, latest_labels):
-        column.metric(label, f"{float(latest.get(key, 0.0)):+.3f}조")
+
+def _format_flow_amount(value: Any, unit: str) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "미관측"
+    if "조원" in unit:
+        return f"{number:+.3f}조"
+    if "억원" in unit:
+        return f"{number:+,.0f}억"
+    return f"{number:+,.2f}"
+
+
+def _render_intraday_flow(flow: dict[str, Any]) -> None:
+    intraday_rows = list(flow.get("intraday_rows") or [])
+    if not intraday_rows:
+        return
     try:
         import pandas as pd
 
-        frame = pd.DataFrame(rows).set_index("date")
-        chart_columns = [key for _, key in latest_labels if key in frame.columns]
-        st.line_chart(frame[chart_columns], height=280)
-        with st.expander("최근 수급 원자료 보기"):
+        frame = pd.DataFrame(intraday_rows)
+        if "time" in frame.columns:
+            frame = frame.set_index("time")
+        chart_columns = [
+            key
+            for key in ("foreign", "institutions", "individuals")
+            if key in frame.columns
+        ]
+        if chart_columns:
+            st.markdown("**당일 시간별 순매수 흐름**")
+            st.line_chart(frame[chart_columns], height=260)
+        with st.expander("다음 금융 시간별 원자료 보기"):
             st.dataframe(frame.iloc[::-1], use_container_width=True)
     except ImportError:
-        st.dataframe(rows, use_container_width=True)
-    return flow
+        st.dataframe(intraday_rows, use_container_width=True)
+
+
+def _render_market_snapshot() -> dict[str, Any] | None:
+    """Render one-click Korean/US market context with per-source status."""
+
+    st.markdown('<div class="section-label">국내·미국 시장 흐름 한 번에</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="flow-panel"><div class="flow-latest">코스피 수급 + 야간선물 참고 + 나스닥 선물·흐름 + 환율·변동성·금리</div><div class="flow-source">버튼을 눌렀을 때만 공개 읽기 전용 원자료를 요청합니다. 다음 금융은 시간별·일별·기관 세부·선물 수급을 우선 읽고, 미국·매크로 지표는 공개 차트 데이터를 함께 표시합니다. 데이터가 일부 중단되면 해당 항목만 실패로 표시합니다.</div></div>',
+        unsafe_allow_html=True,
+    )
+    if st.button(
+        "📡 현재까지 시장 흐름 한 번에 긁어오기",
+        key="fetch_market_snapshot",
+        type="primary",
+        use_container_width=True,
+    ):
+        with st.spinner("코스피·야간선물 참고·미국 시장·환율·변동성을 가져오는 중입니다..."):
+            try:
+                st.session_state["market_snapshot"] = fetch_market_snapshot(
+                    limit=30,
+                    timeout=10,
+                )
+                st.session_state.pop("market_snapshot_error", None)
+            except Exception as exc:
+                st.session_state["market_snapshot"] = None
+                st.session_state["market_snapshot_error"] = str(exc)[:300]
+
+    snapshot = st.session_state.get("market_snapshot")
+    if not snapshot:
+        if st.session_state.get("market_snapshot_error"):
+            st.error(f"시장 흐름을 가져오지 못했습니다: {st.session_state['market_snapshot_error']}")
+        else:
+            st.info("버튼 하나로 다음 금융 수급과 미국·매크로 흐름을 함께 가져옵니다.")
+        return None
+
+    summary = snapshot.get("summary") or {}
+    st.caption(
+        f"수집 완료 · 성공 {int(summary.get('ok', 0) or 0)}개 / 전체 {int(summary.get('total', 0) or 0)}개 · "
+        f"실패 {int(summary.get('failed', 0) or 0)}개 · {snapshot.get('fetched_at_utc', '')} UTC"
+    )
+    for warning in summary.get("warnings") or []:
+        st.warning(str(warning))
+
+    items = snapshot.get("items") or {}
+    flow = items.get("kospi_flow") or {}
+    if flow.get("status") != "ok":
+        st.error(f"코스피 수급: {flow.get('error', '원자료 미관측')}")
+    else:
+        rows = list(flow.get("rows") or [])
+        latest = rows[-1] if rows else {}
+        flow_unit = str(flow.get("unit", "원자료 단위"))
+        source_url = html.escape(str(flow.get("source_url", "")))
+        st.markdown(
+            f'<div class="flow-panel"><div class="flow-latest">다음 금융 코스피 수급 · 최근 관측 {html.escape(str(latest.get("date", "미관측")))}</div><div class="flow-source">{html.escape(str(flow.get("source", "공개 데이터")))} · <a href="{source_url}" target="_blank">원본 열기</a><br>단위: {html.escape(flow_unit)} · 가져온 시각(UTC) {html.escape(str(flow.get("fetched_at_utc", "")))} · 당일 값은 잠정치일 수 있습니다.</div></div>',
+            unsafe_allow_html=True,
+        )
+        latest_columns = st.columns(4)
+        latest_labels = (
+            ("외국인", "foreign"),
+            ("기관", "institutions"),
+            ("개인", "individuals"),
+            ("연기금", "pension"),
+        )
+        for column, (label, key) in zip(latest_columns, latest_labels):
+            if key in latest:
+                column.metric(label, _format_flow_amount(latest.get(key), flow_unit))
+            else:
+                column.metric(label, "미관측")
+        _render_intraday_flow(flow)
+        detail_rows = list(flow.get("detail_rows") or [])
+        if detail_rows:
+            with st.expander("기관 세부 수급 · 금융투자·투신·연기금·사모 등"):
+                try:
+                    import pandas as pd
+
+                    detail_frame = pd.DataFrame(detail_rows).set_index("date")
+                    detail_frame = detail_frame.rename(
+                        columns={
+                            "financial_investment": "금융투자",
+                            "investment_trust": "투신",
+                            "private_fund": "사모",
+                            "pension": "연기금",
+                            "insurance": "보험",
+                            "bank": "은행",
+                            "national": "국가",
+                        }
+                    )
+                    st.dataframe(detail_frame.iloc[::-1], use_container_width=True)
+                except ImportError:
+                    st.dataframe(detail_rows, use_container_width=True)
+        else:
+            st.caption("현재 다음 금융 응답에는 기관 세부 분류가 포함되지 않아 미관측으로 남겼습니다.")
+        if flow.get("daily_error"):
+            st.caption(f"일별 세부 수급 요청은 실패해 시간별 자료를 표시했습니다: {flow['daily_error']}")
+        futures = flow.get("futures") or {}
+        if futures.get("status") == "ok" and futures.get("rows"):
+            with st.expander("코스피200 선물 수급"):
+                try:
+                    import pandas as pd
+
+                    futures_frame = pd.DataFrame(futures.get("rows"))
+                    futures_frame = futures_frame.rename(
+                        columns={
+                            "foreign": "외국인",
+                            "institutions": "기관",
+                            "individuals": "개인",
+                            "financial_investment": "금융투자",
+                            "investment_trust": "투신",
+                            "insurance": "보험",
+                            "bank": "은행",
+                            "pension": "연기금",
+                            "etc_investment": "기타금융",
+                        }
+                    )
+                    st.dataframe(futures_frame.iloc[::-1], use_container_width=True)
+                except ImportError:
+                    st.dataframe(futures.get("rows"), use_container_width=True)
+        else:
+            st.caption("코스피 선물 수급은 다음 금융 원자료 응답에서 현재 미관측입니다.")
+        if flow.get("fallback_warning"):
+            st.warning(str(flow["fallback_warning"]))
+
+    quote_keys = [key for key in items if key != "kospi_flow"]
+    for category, title in (("국내", "국내·야간 참고"), ("미국", "미국 시장"), ("매크로", "추가로 넣은 흐름 참고 지표")):
+        category_items = [
+            items[key]
+            for key in quote_keys
+            if items[key].get("category") == category
+        ]
+        if not category_items:
+            continue
+        st.markdown(f"**{title}**")
+        columns = st.columns(min(4, len(category_items)))
+        for index, item in enumerate(category_items):
+            column = columns[index % len(columns)]
+            if item.get("status") != "ok":
+                column.warning(f"{item.get('label', '지표')}: {item.get('error', '미관측')}")
+                continue
+            with column:
+                label = str(item.get("label", "시장 지표"))
+                column.metric(label, _format_market_price(item), _format_market_delta(item))
+                if item.get("proxy"):
+                    st.caption("※ 실제 야간선물 직접값이 아닌 KOSPI200 기준지수 대체 참고")
+                elif item.get("reason"):
+                    st.caption(str(item["reason"]))
+
+    quote_items = [
+        item
+        for key, item in items.items()
+        if key != "kospi_flow" and item.get("status") == "ok" and item.get("rows")
+    ]
+    if quote_items:
+        try:
+            import pandas as pd
+
+            series: dict[str, Any] = {}
+            for item in quote_items:
+                rows = item.get("rows") or []
+                values = [row for row in rows if row.get("price") is not None]
+                if len(values) < 2:
+                    continue
+                first = float(values[0]["price"])
+                if first == 0:
+                    continue
+                series[str(item.get("label", item.get("symbol", "지표")))] = {
+                    str(row.get("timestamp")): (float(row["price"]) / first - 1) * 100
+                    for row in values
+                }
+            if series:
+                trend_frame = pd.DataFrame(series).sort_index().ffill()
+                st.markdown("**최근 관측값 기준 상대 흐름 비교 · 첫 관측값 = 0%**")
+                st.line_chart(trend_frame, height=300)
+        except ImportError:
+            pass
+
+    status_rows = []
+    for key, item in items.items():
+        status_rows.append(
+            {
+                "항목": item.get("label", key),
+                "상태": "정상" if item.get("status") == "ok" else "실패",
+                "출처": item.get("source", "-"),
+                "비고": item.get("warning") or item.get("error") or item.get("reason", ""),
+            }
+        )
+    with st.expander("수집 항목·출처·실패 상태 확인"):
+        st.dataframe(status_rows, use_container_width=True, hide_index=True)
+    return snapshot
 
 
 def _conversation_samples(
@@ -1116,6 +1311,7 @@ def _chatgpt_payload(
     profiles: list[dict[str, Any]],
     flow: dict[str, Any] | None,
     samples: list[dict[str, Any]],
+    market_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     profile_payload = []
     for profile in profiles:
@@ -1148,6 +1344,27 @@ def _chatgpt_payload(
             "rows": (flow.get("rows") or [])[-20:],
             "provisional": bool(flow.get("provisional", True)),
         }
+    market_payload = None
+    if market_snapshot:
+        market_items = {}
+        for key, item in (market_snapshot.get("items") or {}).items():
+            market_items[key] = {
+                "label": item.get("label"),
+                "status": item.get("status"),
+                "source": item.get("source"),
+                "latest": item.get("latest"),
+                "warning": item.get("warning") or item.get("fallback_warning"),
+                "error": item.get("error"),
+                "rows": (item.get("rows") or [])[-20:],
+                "intraday_rows": (item.get("intraday_rows") or [])[-60:],
+                "detail_rows": (item.get("detail_rows") or [])[-30:],
+                "futures": item.get("futures"),
+            }
+        market_payload = {
+            "fetched_at_utc": market_snapshot.get("fetched_at_utc"),
+            "summary": market_snapshot.get("summary"),
+            "items": market_items,
+        }
     return {
         "scope": "선택한 표본의 전체 대화 집계",
         "overview": overview,
@@ -1155,6 +1372,7 @@ def _chatgpt_payload(
         "three_perspectives": profile_payload,
         "redacted_representative_samples": samples,
         "kospi_flow": flow_payload,
+        "market_snapshot": market_payload,
     }
 
 
@@ -1163,6 +1381,7 @@ def _rules_conversation_brief(
     metrics: list[dict[str, Any]],
     profiles: list[dict[str, Any]],
     flow: dict[str, Any] | None,
+    market_snapshot: dict[str, Any] | None = None,
 ) -> str:
     stage = infer_kostolany_stage(metrics)
     state = infer_intersection_state(stage)
@@ -1190,6 +1409,19 @@ def _rules_conversation_brief(
         )
     else:
         lines.append("코스피 수급은 아직 가져오지 않았으므로 대화 심리와의 일치 여부는 판단하지 않았습니다.")
+    if market_snapshot:
+        market_items = market_snapshot.get("items") or {}
+        market_lines = []
+        for key in ("kospi_night", "nasdaq_futures", "nasdaq_flow", "usd_krw", "vix", "us10y"):
+            item = market_items.get(key) or {}
+            latest = item.get("latest") or {}
+            if item.get("status") != "ok" or latest.get("price") is None:
+                continue
+            change_pct = latest.get("change_pct")
+            change_text = f" ({float(change_pct):+.2f}%)" if change_pct is not None else ""
+            market_lines.append(f"{item.get('label', key)} {float(latest['price']):,.2f}{change_text}")
+        if market_lines:
+            lines.append("함께 가져온 시장 참고값은 " + ", ".join(market_lines) + "입니다. 대화 심리와의 동시 움직임을 확인하되, 인과관계나 매매 신호로 해석하지 않습니다.")
     lines.append("확인할 핵심은 방향성 발언이 실제 수급과 며칠 연속 일치하는지, 그리고 비꼼·혼합 발언을 제외해도 같은 결론이 유지되는지입니다.")
     return "\n\n".join(lines)
 
@@ -1202,14 +1434,15 @@ def _render_chatgpt_briefing(
     metrics: list[dict[str, Any]],
     profiles: list[dict[str, Any]],
     flow: dict[str, Any] | None,
+    market_snapshot: dict[str, Any] | None = None,
 ) -> None:
     st.markdown('<div class="section-label">전체 대화 분석 글 · ChatGPT</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="ai-brief-panel"><div class="ai-note">전체 대화의 숫자 집계는 로컬 규칙엔진으로 먼저 계산합니다. ChatGPT에는 원문 대신 가명화된 집계·대표 표본·선택한 공개 수급만 전송합니다. 원문 저장 여부와 별개로 외부 전송 동의가 필요합니다.</div></div>',
+        '<div class="ai-brief-panel"><div class="ai-note">전체 대화의 숫자 집계는 로컬 규칙엔진으로 먼저 계산합니다. ChatGPT에는 원문 대신 가명화된 집계·대표 표본·선택한 공개 수급·시장 스냅샷만 전송합니다. 원문 저장 여부와 별개로 외부 전송 동의가 필요합니다.</div></div>',
         unsafe_allow_html=True,
     )
     with st.expander("규칙엔진 전체 대화 요약", expanded=True):
-        st.markdown(_rules_conversation_brief(overview, metrics, profiles, flow))
+        st.markdown(_rules_conversation_brief(overview, metrics, profiles, flow, market_snapshot))
     consent = st.checkbox(
         "가명화된 집계와 대표 표본을 ChatGPT에 전송해 분석 글을 작성하는 데 동의합니다.",
         key="chatgpt_summary_consent",
@@ -1242,6 +1475,7 @@ def _render_chatgpt_briefing(
                     profiles,
                     flow,
                     _conversation_samples(repository, owner_id, source_id),
+                    market_snapshot,
                 )
                 try:
                     with st.spinner("전체 대화 집계와 대표 표본을 ChatGPT가 읽는 중입니다..."):
@@ -1449,7 +1683,8 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
 
     metrics = repository.daily_metrics(owner_id, source_id)
     profiles = _render_investor_briefing(repository, owner_id, source_id, metrics)
-    flow = _render_kospi_flow()
+    market_snapshot = _render_market_snapshot()
+    flow = ((market_snapshot or {}).get("items") or {}).get("kospi_flow") if market_snapshot else None
     _render_chatgpt_briefing(
         repository,
         owner_id,
@@ -1458,6 +1693,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
         metrics,
         profiles,
         flow,
+        market_snapshot,
     )
     if not metrics:
         st.info("아직 분석 데이터가 없습니다. TXT 파일을 업로드해 주세요.")
