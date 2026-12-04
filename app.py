@@ -779,7 +779,13 @@ def _kostolany_history_svg(
             f'{html.escape(date_label)}</text>'
         )
     current_index = int(stage.get("index", 1) or 1)
-    current_code = html.escape(_kostolany_display_code(current_index))
+    current_state = infer_intersection_state(stage)
+    intersection_code = str(current_state.get("code", ""))
+    if intersection_code == "A1" and current_index in {1, 2}:
+        current_code = "A1 후기 → A2"
+    else:
+        current_code = _kostolany_display_code(current_index)
+    current_code = html.escape(current_code)
     current_name = html.escape(str(stage.get("name", "미관측")))
     current_short = html.escape(str(stage.get("short", "채팅 표본 부족")))
     current_date = _history_day_label(str(history[-1].get("day", ""))) if history else "-"
