@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import uuid
 from collections import Counter, defaultdict
+from contextlib import closing
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,16 @@ class SQLiteRepository:
 
     def close(self) -> None:
         self.connection.close()
+
+    def _read_metrics(self, statement: str, args: list[Any]) -> list[sqlite3.Row]:
+        if str(self.path) == ":memory:":
+            return self.connection.execute(statement, args).fetchall()
+        # Streamlit sessions can share a cached repository. Give aggregate
+        # reads their own connection so simultaneous reruns do not share a
+        # cursor or a cached statement on the write connection.
+        with closing(sqlite3.connect(str(self.path), timeout=30)) as connection:
+            connection.row_factory = sqlite3.Row
+            return connection.execute(statement, args).fetchall()
 
     def _init_schema(self) -> None:
         self.connection.executescript(
@@ -785,7 +796,7 @@ class SQLiteRepository:
         if through:
             where.append("m.event_at <= ?")
             args.append(through)
-        rows = self.connection.execute(
+        rows = self._read_metrics(
             f"""
             SELECT substr(m.event_at, 1, 10) AS day, m.source_id, s.group_kind, m.author_key, a.stance,
                    COUNT(*) AS count, AVG(a.confidence) AS confidence,
@@ -812,7 +823,7 @@ class SQLiteRepository:
             ORDER BY day
             """,
             args,
-        ).fetchall()
+        )
         grouped: dict[str, dict[str, Any]] = {}
         people: dict[str, dict[tuple[str, str, str], list[float]]] = defaultdict(dict)
         counts = ("long_count", "short_count", "mixed_position_count", "flat_count", "quote_count", "sarcasm_count", "trade_action_count")
@@ -891,7 +902,7 @@ class SQLiteRepository:
         if source_id:
             where.append("m.source_id = ?")
             args.append(source_id)
-        hours = self.connection.execute(
+        hours = self._read_metrics(
             f"""
             SELECT MAX(m.event_at) AS observed_at, COUNT(*) AS total
             FROM messages m JOIN analyses a ON a.message_id = m.id
@@ -900,7 +911,7 @@ class SQLiteRepository:
             ORDER BY observed_at
             """,
             args,
-        ).fetchall()
+        )
         if not hours:
             return []
         total = sum(row["total"] for row in hours)

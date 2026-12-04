@@ -28,7 +28,7 @@ from market_psychology.legacy import migrate_v1_payload
 from market_psychology.parser import parse_kakao_bytes
 from market_psychology.storage import SQLiteRepository, sha256_bytes
 
-REPOSITORY_VERSION = f"{ANALYZER_VERSION}:market-fusion-1"
+REPOSITORY_VERSION = f"{ANALYZER_VERSION}:market-fusion-2"
 
 
 st.set_page_config(
@@ -250,7 +250,7 @@ def _inject_styles() -> None:
         .fusion-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; margin: .45rem 0; }
         .fusion-actions article { border: 1px solid #d6e4ef; border-radius: 12px; padding: .72rem .85rem; background: #fff; }
         .fusion-actions small { display: block; color: #53677e; }
-        .fusion-actions strong { color: #193c5d; font-size: 1rem; }
+        .fusion-actions strong { color: #193c5d; font-size: 1rem; word-break: keep-all; overflow-wrap: anywhere; }
         .history-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .55rem 0 .1rem; }
         .history-legend-item {
             display: inline-flex; align-items: center; gap: .28rem; border-radius: 999px;

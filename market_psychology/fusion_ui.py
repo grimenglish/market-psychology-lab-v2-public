@@ -27,6 +27,7 @@ def render_fusion_inputs(repository: Any, owner_id: str) -> None:
         key="fusion_uploads",
         help="한 번에 20개, 합계 50MB까지 처리합니다. 각 파일을 방에 지정하고 마스킹된 발언을 저장합니다.",
     )
+    st.caption("일괄 처리 한도 · 최대 20개, 합계 50MB")
     too_large = len(files) > 20 or sum(file.size for file in files) > 50 * 1024 * 1024
     sources = {source["id"]: source for source in repository.list_sources(owner_id)}
     assignments = []
