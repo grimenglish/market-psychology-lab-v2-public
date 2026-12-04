@@ -21,13 +21,14 @@ from market_psychology.briefing import (
     infer_kostolany_stage,
     theory_history_point,
 )
+from market_psychology.fusion import KST, assess_market_chat, observed_at
+from market_psychology.fusion_ui import render_fusion_inputs, render_fusion_result
 from market_psychology.google_sheets import GoogleSheetsRepository
 from market_psychology.legacy import migrate_v1_payload
-from market_psychology.market_data import fetch_market_snapshot
 from market_psychology.parser import parse_kakao_bytes
 from market_psychology.storage import SQLiteRepository, sha256_bytes
 
-REPOSITORY_VERSION = f"{ANALYZER_VERSION}:phase-history-1"
+REPOSITORY_VERSION = f"{ANALYZER_VERSION}:market-fusion-1"
 
 
 st.set_page_config(
@@ -239,6 +240,17 @@ def _inject_styles() -> None:
         .phase-change small, .phase-change .phase-before { display: block; color: #536477; font-size: .8rem; }
         .phase-change strong { display: block; color: #944c0c; font-size: 1.02rem; overflow-wrap: anywhere; }
         .phase-change .phase-delta { display: inline-block; margin-top: .35rem; font-size: .76rem; color: #385374; }
+        .fusion-card { border: 1px solid #c9dae8; border-radius: 20px; background: linear-gradient(150deg,#f7fbff,#fff); padding: 1rem 1.2rem; margin: .7rem 0; }
+        .fusion-card h3 { color: #182d43; font-size: clamp(1.35rem,3vw,2.1rem); margin: 0 0 .25rem; }
+        .fusion-card p { color: #344f68; margin: .35rem 0 .5rem; }
+        .fusion-score { display: grid; grid-template-columns: minmax(5.2rem, 8rem) 1fr 3.8rem; gap: .6rem; align-items: center; padding: .36rem 0; font-size: .86rem; }
+        .fusion-track { height: .64rem; position: relative; background: linear-gradient(90deg,#eef4fa 0 49.7%,#6f8295 49.7% 50.3%,#fff0e2 50.3% 100%); border-radius: .4rem; }
+        .fusion-track i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+        .fusion-scale { display: flex; justify-content: space-between; color: #516779; font-size: .78rem; }
+        .fusion-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; margin: .45rem 0; }
+        .fusion-actions article { border: 1px solid #d6e4ef; border-radius: 12px; padding: .72rem .85rem; background: #fff; }
+        .fusion-actions small { display: block; color: #53677e; }
+        .fusion-actions strong { color: #193c5d; font-size: 1rem; }
         .history-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .55rem 0 .1rem; }
         .history-legend-item {
             display: inline-flex; align-items: center; gap: .28rem; border-radius: 999px;
@@ -1181,27 +1193,11 @@ def _render_theory_history_charts(
     repository: Any, owner_id: str, source_id: str | None,
     metrics: list[dict[str, Any]], stage: dict[str, Any],
 ) -> None:
-    history = build_theory_history(metrics, limit=45)
+    history, intraday = _dashboard_theory_history(repository, owner_id, source_id, metrics, stage)
     if not history:
         return
     latest_day = history[-1]["day"]
-    latest_row = next(row for row in metrics if row["day"] == latest_day)
-    intraday = False
-    find_checkpoints = getattr(repository, "intraday_checkpoints", None)
-    if len(history) == 1 and callable(find_checkpoints):
-        checkpoints = find_checkpoints(owner_id, source_id, latest_day)
-        if len(checkpoints) >= 2:
-            observations = []
-            for cutoff in checkpoints[:-1]:
-                prefix = repository.daily_metrics(owner_id, source_id, through=cutoff)
-                if prefix:
-                    observations.append(theory_history_point(cutoff, prefix[-1], infer_kostolany_stage(prefix)))
-            if observations:
-                latest_day = checkpoints[-1]
-                history = [*observations, theory_history_point(latest_day, latest_row, stage)]
-                intraday = True
-    history[-1] = theory_history_point(latest_day, latest_row, stage)
-    st.subheader("판단의 변화")
+    st.subheader("채팅 심리의 변화")
     if intraday:
         st.caption(
             f"{_history_day_label(latest_day[:10])} 장중 · 각 시각까지 누적된 발언으로 다시 계산했습니다. "
@@ -1234,7 +1230,7 @@ def _render_theory_history_charts(
             [
                 {
                     "날짜": row["day"],
-                    "통합 판정": row["intersection_label"],
+                    "채팅 종합": row["intersection_label"],
                     "코스톨라니": _egg_label(row),
                     "템플턴": f'{row["templeton_code"]} · {row["templeton_stage"]}',
                     "하워드 막스": f'{row["marks_code"]} · {row["marks_stage"]}',
@@ -1249,6 +1245,33 @@ def _render_theory_history_charts(
             use_container_width=True,
             hide_index=True,
         )
+
+
+def _dashboard_theory_history(
+    repository: Any, owner_id: str, source_id: str | None,
+    metrics: list[dict[str, Any]], stage: dict[str, Any],
+) -> tuple[list[dict[str, Any]], bool]:
+    history = build_theory_history(metrics, limit=45)
+    if not history:
+        return [], False
+    latest_day = history[-1]["day"]
+    latest_row = next(row for row in metrics if row["day"] == latest_day)
+    intraday = False
+    find_checkpoints = getattr(repository, "intraday_checkpoints", None)
+    if len(history) == 1 and callable(find_checkpoints):
+        checkpoints = find_checkpoints(owner_id, source_id, latest_day)
+        if len(checkpoints) >= 2:
+            observations = []
+            for cutoff in checkpoints[:-1]:
+                prefix = repository.daily_metrics(owner_id, source_id, through=cutoff)
+                if prefix:
+                    observations.append(theory_history_point(cutoff, prefix[-1], infer_kostolany_stage(prefix)))
+            if observations:
+                latest_day = checkpoints[-1]
+                history = [*observations, theory_history_point(latest_day, latest_row, stage)]
+                intraday = True
+    history[-1] = theory_history_point(latest_day, latest_row, stage)
+    return history, intraday
 
 
 def _render_investor_briefing(
@@ -1370,27 +1393,10 @@ def _render_market_snapshot() -> dict[str, Any] | None:
         '<div class="flow-panel"><div class="flow-latest">코스피 수급 + 야간선물 참고 + 나스닥 선물·흐름 + 환율·변동성·금리</div><div class="flow-source">버튼을 눌렀을 때만 공개 읽기 전용 원자료를 요청합니다. 다음 금융은 시간별·일별·기관 세부·선물 수급을 우선 읽고, 미국·매크로 지표는 공개 차트 데이터를 함께 표시합니다. 데이터가 일부 중단되면 해당 항목만 실패로 표시합니다.</div></div>',
         unsafe_allow_html=True,
     )
-    if st.button(
-        "📡 현재까지 시장 흐름 한 번에 긁어오기",
-        key="fetch_market_snapshot",
-        type="primary",
-        use_container_width=True,
-    ):
-        with st.spinner("코스피·야간선물 참고·미국 시장·환율·변동성을 가져오는 중입니다..."):
-            try:
-                st.session_state["market_snapshot"] = fetch_market_snapshot(
-                    limit=30,
-                    timeout=10,
-                )
-                st.session_state.pop("market_snapshot_error", None)
-            except Exception as exc:
-                st.session_state["market_snapshot"] = None
-                st.session_state["market_snapshot_error"] = str(exc)[:300]
-
     snapshot = st.session_state.get("market_snapshot")
     if not snapshot:
         if st.session_state.get("market_snapshot_error"):
-            st.error(f"시장 흐름을 가져오지 못했습니다: {st.session_state['market_snapshot_error']}")
+            st.error(st.session_state["market_snapshot_error"])
         else:
             st.info("버튼 하나로 다음 금융 수급과 미국·매크로 흐름을 함께 가져옵니다.")
         return None
@@ -2127,12 +2133,12 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     _page_header(
         "MARKET PSYCHOLOGY LAB",
         "시장심리 대시보드",
-        "대화 속 전망·포지션·감정의 변화를 한 화면에서 확인하세요.",
+        "채팅방 심리와 코스피 가격·수급을 함께 확인하세요.",
     )
+    render_fusion_inputs(repository, owner_id)
     source_id = _source_selector(repository, owner_id, key="dashboard_source")
+    fusion_slot = st.container()
     summary_slot = st.container()
-    with st.expander("카카오톡 TXT 추가", expanded=not _sources(repository, owner_id)):
-        _render_upload_dropzone(repository, owner_id, key_prefix="dashboard_upload", compact=True)
     chart_slot = st.container()
     st.markdown('<div class="section-label">표본 구성</div>', unsafe_allow_html=True)
     overview = repository.overview(owner_id, source_id)
@@ -2153,6 +2159,23 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
     with st.expander("시장 흐름 · 코스피 수급 · 나스닥"):
         market_snapshot = _render_market_snapshot()
+    with fusion_slot:
+        if market_snapshot:
+            chat_history, _ = _dashboard_theory_history(
+                repository, owner_id, source_id, metrics, infer_kostolany_stage(metrics),
+            )
+            now = datetime.now(KST)
+            trail = []
+            for point in chat_history[-12:]:
+                when = observed_at(point["day"])
+                if when and len(point["day"]) == 10:
+                    when = when.replace(hour=23, minute=59, second=59)
+                if when and when < now:
+                    trail.append(assess_market_chat(point, market_snapshot, when))
+            current = assess_market_chat(chat_history[-1] if chat_history else {}, market_snapshot, now, live=True)
+            render_fusion_result(current, trail, observed_at(market_snapshot.get("fetched_at_utc")))
+        else:
+            st.info("위 버튼을 누르면 채팅 표본과 시장 자료의 통합 점수, 대응 기준이 여기에 표시됩니다.")
     flow = ((market_snapshot or {}).get("items") or {}).get("kospi_flow") if market_snapshot else None
     ai_analysis = _render_chatgpt_briefing(
         repository,

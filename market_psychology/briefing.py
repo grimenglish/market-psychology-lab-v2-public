@@ -320,6 +320,12 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     bull_ratio = _count(recent, "bullish") / recent_total + euphoric_ratio
     bear_ratio = _count(recent, "bearish") / recent_total + skeptical_ratio
     recent_signal = _period_signal(recent)
+    balanced_signals = [float(row.get("balanced_signal", _row_signal(row))) for row in recent]
+    signals_by_group: dict[str, list[float]] = {}
+    for row in recent:
+        for group, score in row.get("group_signals", {}).items():
+            signals_by_group.setdefault(group, []).append(score)
+    group_signals = [sum(values) / len(values) for values in signals_by_group.values()]
     prior_signal = _period_signal(prior)
     # Keep the old polarity measure for backwards-compatible history exports,
     # but use the context-aware signal for turning points.
@@ -407,6 +413,10 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "skeptical_ratio": round(skeptical_ratio, 4),
         "momentum": round(momentum, 4),
         "recent_signal": round(recent_signal, 4),
+        "balanced_signal": round(sum(balanced_signals) / len(balanced_signals), 4),
+        "chat_groups_diverge": bool(group_signals and min(group_signals) <= -0.08 and max(group_signals) >= 0.08),
+        "recent_rooms": max(int(row.get("room_count", 0)) for row in recent),
+        "eligible_rooms": max(int(row.get("eligible_room_count", 0)) for row in recent),
         "prior_signal": round(prior_signal, 4),
         "negative_reversal": negative_reversal,
         "positive_reversal": positive_reversal,
@@ -607,6 +617,11 @@ def theory_history_point(
         "transition_code": state["transition_code"],
         "risk_code": state["risk_code"],
         "recent_signal": state["recent_signal"],
+        "balanced_signal": stage.get("balanced_signal", state["recent_signal"]),
+        "chat_groups_diverge": bool(stage.get("chat_groups_diverge")),
+        "recent_rooms": int(stage.get("recent_rooms", 0)),
+        "eligible_rooms": int(stage.get("eligible_rooms", 0)),
+        "recent_authors": int(stage.get("recent_authors", 0)),
         "reason": str(stage.get("reason") or ""),
         "positive": int(stage.get("recent_positive", 0)),
         "negative": int(stage.get("recent_negative", 0)),

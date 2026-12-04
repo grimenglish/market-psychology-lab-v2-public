@@ -116,8 +116,8 @@ def test_fetch_market_snapshot_keeps_partial_failures_visible(monkeypatch):
         quote_fetcher=fake_quote_fetcher,
     )
 
-    assert snapshot["summary"]["total"] == 9
-    assert snapshot["summary"]["ok"] == 8
+    assert snapshot["summary"]["total"] == 10
+    assert snapshot["summary"]["ok"] == 9
     assert snapshot["summary"]["failed"] == 1
     assert snapshot["items"]["kospi_flow"]["status"] == "ok"
     assert snapshot["items"]["phlx_semiconductor"]["status"] == "error"

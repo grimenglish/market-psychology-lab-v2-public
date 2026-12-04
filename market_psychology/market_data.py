@@ -4,6 +4,7 @@ import json
 import re
 import urllib.request
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -25,6 +26,14 @@ KOSPI_NIGHT_INFO_URL = (
 # ^KS200 is intentionally marked as a proxy below: Yahoo exposes the KOSPI200
 # index, not a guaranteed live KRX night-futures contract.
 MARKET_REFERENCE_SPECS: tuple[dict[str, str], ...] = (
+    {
+        "key": "kospi_cash",
+        "label": "코스피 현물 지수",
+        "symbol": "^KS11",
+        "unit": "pt",
+        "category": "국내",
+        "reason": "코스피 현물 가격과 투자자별 수급의 방향 비교",
+    },
     {
         "key": "kospi_night",
         "label": "코스피200 야간선물 참고",
@@ -479,13 +488,12 @@ def fetch_daum_kospi_flow(*, limit: int = 30, timeout: int = 15) -> dict[str, An
     fields. Missing panels remain explicitly unavailable instead of becoming 0.
     """
 
-    intraday_payload, intraday_rows = _fetch_daum_investor_rows(
-        market="KOSPI",
-        term="times",
-        per_page=500,
-        details=True,
-        timeout=timeout,
-    )
+    try:
+        _, intraday_rows = _fetch_daum_investor_rows(
+            market="KOSPI", term="times", per_page=500, details=True, timeout=timeout,
+        )
+    except Exception:
+        intraday_rows = []
     daily_error: str | None = None
     try:
         daily_payload, daily_rows = _fetch_daum_investor_rows(
@@ -669,6 +677,7 @@ def fetch_yahoo_quote(
         "source": f"Yahoo Finance · {symbol}",
         "source_url": _yahoo_quote_url(symbol),
         "fetched_at_utc": _utc_now(),
+        "bar_minutes": {"1h": 60, "30m": 30, "15m": 15}.get(interval),
         "latest": {
             "timestamp": latest_timestamp,
             "price": price,
@@ -786,7 +795,7 @@ def fetch_market_snapshot(
                 "error": str(exc)[:300],
             }
 
-    for spec in MARKET_REFERENCE_SPECS:
+    def fetch_reference(spec: dict[str, str]) -> dict[str, Any]:
         try:
             if spec["key"] == "kospi_night":
                 item = fetch_kospi_night_reference(timeout=timeout)
@@ -805,9 +814,13 @@ def fetch_market_snapshot(
                         "proxy": False,
                     }
                 )
-            items[spec["key"]] = item
+            return item
         except Exception as exc:
-            items[spec["key"]] = _failed_market_item(spec, exc)
+            return _failed_market_item(spec, exc)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for spec, item in zip(MARKET_REFERENCE_SPECS, executor.map(fetch_reference, MARKET_REFERENCE_SPECS)):
+            items[spec["key"]] = item
 
     ok_items = [item for item in items.values() if item.get("status") == "ok"]
     failed_items = [item for item in items.values() if item.get("status") != "ok"]

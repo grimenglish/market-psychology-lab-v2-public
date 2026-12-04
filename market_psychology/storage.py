@@ -787,7 +787,7 @@ class SQLiteRepository:
             args.append(through)
         rows = self.connection.execute(
             f"""
-            SELECT substr(m.event_at, 1, 10) AS day, m.author_key, a.stance,
+            SELECT substr(m.event_at, 1, 10) AS day, m.source_id, s.group_kind, m.author_key, a.stance,
                    COUNT(*) AS count, AVG(a.confidence) AS confidence,
                    AVG(a.polarity_score) AS polarity,
                    SUM(a.position = 'long') AS long_count,
@@ -808,13 +808,13 @@ class SQLiteRepository:
             JOIN analyses a ON a.message_id = m.id
             JOIN sources s ON s.id = m.source_id
             WHERE {' AND '.join(where)}
-            GROUP BY day, m.author_key, a.stance
+            GROUP BY day, m.source_id, m.author_key, a.stance
             ORDER BY day
             """,
             args,
         ).fetchall()
         grouped: dict[str, dict[str, Any]] = {}
-        people: dict[str, dict[str, list[float]]] = defaultdict(dict)
+        people: dict[str, dict[tuple[str, str, str], list[float]]] = defaultdict(dict)
         counts = ("long_count", "short_count", "mixed_position_count", "flat_count", "quote_count", "sarcasm_count", "trade_action_count")
         for row in rows:
             day = str(row["day"])
@@ -843,7 +843,8 @@ class SQLiteRepository:
             item["polarity"] += float(row["polarity"] or 0) * count
             for key in counts:
                 item[key] = item.get(key, 0) + int(row[key] or 0)
-            person = people[day].setdefault(str(row["author_key"]), [0, 0.0])
+            key = (str(row["group_kind"]), str(row["source_id"]), str(row["author_key"]))
+            person = people[day].setdefault(key, [0, 0.0])
             person[0] += count - int(row["quote_count"] or 0)
             person[1] += float(row["participant_weight"] or 0.0)
             if stance in {"bullish", "euphoric", "bearish", "skeptical"}:
@@ -857,6 +858,20 @@ class SQLiteRepository:
             person_signals = [weight / count for count, weight in participants.values() if count]
             item["authors"] = len(participants)
             item["participant_signal"] = round(sum(person_signals) / max(1, len(person_signals)), 4)
+            rooms: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+            for (group, room, _author), (count, weight) in participants.items():
+                if count:
+                    rooms[group, room].append((count, weight / count))
+            groups: dict[str, list[float]] = defaultdict(list)
+            for (group, _room), voices in rooms.items():
+                if len(voices) >= 3 and sum(count for count, _ in voices) >= 12:
+                    groups[group].append(sum(signal for _, signal in voices) / len(voices))
+            group_signals = {group: round(sum(scores) / len(scores), 4) for group, scores in groups.items()}
+            item["group_signals"] = group_signals
+            item["room_count"] = len(rooms)
+            item["eligible_room_count"] = sum(len(values) for values in groups.values())
+            if group_signals:
+                item["balanced_signal"] = round(sum(group_signals.values()) / len(group_signals), 4)
             item.setdefault("bullish_weight", 0.0)
             item.setdefault("bearish_weight", 0.0)
             item["quote_rate"] = round(item["quote_count"] / denominator, 4)
