@@ -823,7 +823,108 @@ class SQLiteRepository:
             denominator = item["classified"] or 1
             item["confidence"] = round(item["confidence"] / denominator, 4)
             item["polarity"] = round(item["polarity"] / denominator, 4)
+
+        # Keep forecast/stance counts separate from position and context
+        # signals.  The old dashboard treated every bullish word as an
+        # equivalent vote, which made a room full of "롱 손절" or "외인 매도"
+        # look bullish merely because the word 롱/매수 appeared somewhere.
+        context_rows = self.connection.execute(
+            f"""
+            SELECT substr(m.event_at, 1, 10) AS day,
+                   COUNT(DISTINCT m.author_key) AS authors,
+                   SUM(CASE WHEN a.position = 'long' THEN 1 ELSE 0 END) AS long_count,
+                   SUM(CASE WHEN a.position = 'short' THEN 1 ELSE 0 END) AS short_count,
+                   SUM(CASE WHEN a.position = 'mixed' THEN 1 ELSE 0 END) AS mixed_position_count,
+                   SUM(CASE WHEN a.position = 'flat' THEN 1 ELSE 0 END) AS flat_count,
+                   SUM(CASE WHEN a.is_quote = 1 THEN 1 ELSE 0 END) AS quote_count,
+                   SUM(CASE WHEN a.sarcasm_flag = 1 THEN 1 ELSE 0 END) AS sarcasm_count,
+                   SUM(CASE WHEN a.expression_types LIKE '%trade_action%' THEN 1 ELSE 0 END) AS trade_action_count,
+                   SUM(CASE WHEN a.stance IN ('bullish', 'euphoric') THEN a.confidence ELSE 0 END) AS bullish_weight,
+                   SUM(CASE WHEN a.stance IN ('bearish', 'skeptical') THEN a.confidence ELSE 0 END) AS bearish_weight
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            JOIN sources s ON s.id = m.source_id
+            WHERE {' AND '.join(where)}
+            GROUP BY day
+            ORDER BY day
+            """,
+            args,
+        ).fetchall()
+        for row in context_rows:
+            day = str(row["day"])
+            item = grouped.setdefault(day, {"day": day})
+            item.update(
+                {
+                    "authors": int(row["authors"] or 0),
+                    "long_count": int(row["long_count"] or 0),
+                    "short_count": int(row["short_count"] or 0),
+                    "mixed_position_count": int(row["mixed_position_count"] or 0),
+                    "flat_count": int(row["flat_count"] or 0),
+                    "quote_count": int(row["quote_count"] or 0),
+                    "sarcasm_count": int(row["sarcasm_count"] or 0),
+                    "trade_action_count": int(row["trade_action_count"] or 0),
+                    "bullish_weight": round(float(row["bullish_weight"] or 0), 4),
+                    "bearish_weight": round(float(row["bearish_weight"] or 0), 4),
+                }
+            )
+        for item in grouped.values():
+            classified = int(item.get("classified", 0) or 0)
+            item.setdefault("authors", 0)
+            item.setdefault("long_count", 0)
+            item.setdefault("short_count", 0)
+            item.setdefault("mixed_position_count", 0)
+            item.setdefault("flat_count", 0)
+            item.setdefault("quote_count", 0)
+            item.setdefault("sarcasm_count", 0)
+            item.setdefault("trade_action_count", 0)
+            item.setdefault("bullish_weight", 0.0)
+            item.setdefault("bearish_weight", 0.0)
+            item["quote_rate"] = round(item["quote_count"] / max(1, classified), 4)
+            item["sarcasm_rate"] = round(item["sarcasm_count"] / max(1, classified), 4)
+            item["position_balance"] = round(
+                (item["long_count"] - item["short_count"]) / max(1, classified),
+                4,
+            )
         return list(grouped.values())
+
+    def conversation_rows(
+        self,
+        owner_id: str,
+        source_id: str | None = None,
+        *,
+        limit: int = 12000,
+        relevant_only: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return chronological, redacted rows for context-aware analysis.
+
+        This deliberately exposes no raw author/text fields.  It gives the
+        optional ChatGPT pass enough timeline context to detect a participant
+        changing from long to short or from confidence to capitulation, which
+        cannot be recovered from stance totals alone.
+        """
+
+        where = ["m.owner_id = ?", "a.is_bot = 0"]
+        args: list[Any] = [owner_id]
+        if source_id:
+            where.append("m.source_id = ?")
+            args.append(source_id)
+        if relevant_only:
+            where.append("a.is_relevant = 1")
+        rows = self.connection.execute(
+            f"""
+            SELECT m.event_at, m.author_key, m.author_alias, m.text_redacted,
+                   a.forecast, a.position, a.emotion, a.target, a.horizon,
+                   a.stance, a.polarity_score, a.confidence,
+                   a.sarcasm_flag, a.is_quote, a.expression_types
+            FROM messages m
+            JOIN analyses a ON a.message_id = m.id
+            WHERE {' AND '.join(where)}
+            ORDER BY m.event_at
+            LIMIT ?
+            """,
+            args + [max(1, int(limit))],
+        ).fetchall()
+        return [self._row_dict(row) for row in rows]
 
     def participant_profiles(
         self,

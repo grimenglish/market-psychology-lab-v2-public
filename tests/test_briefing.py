@@ -121,3 +121,37 @@ def test_profile_builder_supports_cached_recent_analysis_rows():
     assert profiles[0]["role"] == "optimistic_anchor"
     assert profiles[1]["role"] == "cautious_anchor"
     assert profiles[2]["role"] == "balanced_observer"
+
+
+def test_recent_reversal_is_not_reported_as_plain_optimism():
+    metrics = [
+        {
+            "day": "2026-12-01",
+            "classified": 100,
+            "bullish": 45,
+            "euphoric": 0,
+            "bearish": 12,
+            "skeptical": 3,
+            "long_count": 35,
+            "short_count": 8,
+            "authors": 20,
+        },
+        {
+            "day": "2026-12-02",
+            "classified": 100,
+            "bullish": 8,
+            "euphoric": 0,
+            "bearish": 48,
+            "skeptical": 12,
+            "long_count": 8,
+            "short_count": 34,
+            "authors": 25,
+        },
+    ]
+
+    stage = infer_kostolany_stage(metrics)
+    state = infer_intersection_state(stage)
+
+    assert stage["transition_code"] == "A1 재검증"
+    assert stage["risk_code"] == "B3 회귀 위험"
+    assert "재검증" in state["label"]

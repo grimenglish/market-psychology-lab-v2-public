@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 import os
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -654,6 +655,68 @@ def _participant_profiles(
             return []
 
 
+def _apply_ai_overlay(
+    stage: dict[str, Any],
+    analysis: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Apply a structured ChatGPT conclusion to the current graph point."""
+
+    if not isinstance(analysis, dict):
+        return stage
+    lenses = analysis.get("lenses") or {}
+    kostolany = lenses.get("kostolany") or {}
+    templeton = lenses.get("templeton") or {}
+    marks = lenses.get("marks") or {}
+    code = str(kostolany.get("code", ""))
+    code_map = {
+        "A1 초기": (0, "바닥·축적", "비관 속 매집"),
+        "A1 후기": (1, "초기 상승", "의심 속 상승"),
+        "A1 재검증": (1, "초기 상승", "기존 상승 신뢰 재검증"),
+        "A2 동행": (2, "낙관·추세", "상승 확산"),
+        "A3 과장": (3, "분배·과열", "도취 경계"),
+        "B1 조정": (4, "하락·공포", "약세 확산"),
+        "B2 동행": (4, "하락·공포", "약세 확산"),
+        "B3 과장": (5, "투매·절망", "비관의 끝"),
+        "B3 회귀 위험": (1, "초기 상승", "기존 상승 신뢰 재검증"),
+    }
+    mapped = code_map.get(code)
+    overlay = dict(stage)
+    if mapped:
+        index, name, short = mapped
+        overlay.update({"index": index, "name": name, "short": short})
+    if code in {"A1 재검증", "B3 회귀 위험"}:
+        overlay["transition_code"] = "A1 재검증"
+        overlay["risk_code"] = "B3 회귀 위험"
+    elif code == "B3 회복 시도":
+        overlay["transition_code"] = "B3 회복 시도"
+    reason = str(kostolany.get("reason", "") or "").strip()
+    if reason:
+        overlay["reason"] = reason
+    try:
+        ai_confidence = float((analysis.get("intersection") or {}).get("confidence", 0) or 0)
+        if ai_confidence > 0:
+            overlay["confidence"] = min(float(overlay.get("confidence", 0.0) or 0.0), ai_confidence)
+    except (TypeError, ValueError):
+        pass
+    intersection = analysis.get("intersection")
+    if isinstance(intersection, dict):
+        overlay["ai_intersection"] = {
+            "code": str(intersection.get("code", "") or ""),
+            "label": str(intersection.get("label", "") or ""),
+            "summary": str(intersection.get("summary", "") or ""),
+        }
+    templeton_stage = str(templeton.get("stage", "") or "")
+    if templeton_stage in {"비관", "회의", "낙관", "도취"}:
+        overlay["ai_templeton_stage"] = templeton_stage
+    try:
+        if marks.get("axis") is not None:
+            overlay["ai_marks_axis"] = float(marks.get("axis")) * 100
+    except (TypeError, ValueError):
+        pass
+    overlay["ai_override"] = True
+    return overlay
+
+
 def _intersection_svg(state: dict[str, Any]) -> str:
     code = html.escape(str(state.get("code", "M0")))
     label = html.escape(str(state.get("label", "혼합·관망")))
@@ -901,7 +964,9 @@ def _kostolany_history_svg(
     current_index = int(stage.get("index", 1) or 1)
     current_state = infer_intersection_state(stage)
     intersection_code = str(current_state.get("code", ""))
-    if intersection_code == "A1" and current_index in {1, 2}:
+    if current_state.get("transition_code"):
+        current_code = str(current_state.get("label", current_state["transition_code"]))
+    elif intersection_code == "A1" and current_index in {1, 2}:
         current_code = "A1 후기 → A2"
     else:
         current_code = _kostolany_display_code(current_index)
@@ -980,9 +1045,15 @@ def _templeton_history_svg(history: list[dict[str, Any]]) -> str:
     current_stage = html.escape(str(current.get("templeton_stage", "회의")))
     current_date = _history_day_label(str(current.get("day", "")))
     current_x, _ = positions.get(str(current.get("templeton_stage", "회의")), positions["회의"])
+    previous_stage = str(rows[-2].get("templeton_stage", "")) if len(rows) > 1 else ""
+    templeton_heading = (
+        f"{html.escape(previous_stage)} → {current_stage}"
+        if previous_stage and previous_stage != str(current.get("templeton_stage", "회의"))
+        else current_stage
+    )
     return f"""
     <div class="theory-history-card">
-      <h3>5. 존 템플턴 관점 — 회의에서 초기 낙관으로</h3>
+      <h3>5. 존 템플턴 관점 — {templeton_heading}</h3>
       <p class="history-subtitle">비관·회의·낙관·도취의 네 구간을 날짜별로 추적합니다. 주황색 큰 점과 위의 현재 카드가 최신 판정입니다.</p>
       {_history_current_card("T" + {"비관": "0", "회의": "1", "낙관": "2", "도취": "3"}.get(str(current.get("templeton_stage", "회의")), "1"), current_stage, "대화의 낙관·비관 온도를 네 구간으로 읽습니다.", current_date)}
       <svg viewBox="0 0 1000 520" role="img" aria-label="템플턴 관점 날짜별 심리 이동">
@@ -1074,14 +1145,39 @@ def _render_theory_history_charts(
     history = build_theory_history(metrics, limit=45)
     if not history:
         return
+    plot_history = [dict(row) for row in history]
+    if stage.get("ai_override") and plot_history:
+        current_state = infer_intersection_state(stage)
+        current = plot_history[-1]
+        current.update(
+            {
+                "kostolany_index": int(stage.get("index", 1) or 1),
+                "kostolany_name": str(stage.get("name", "미관측")),
+                "kostolany_short": str(stage.get("short", "미관측")),
+                "templeton_stage": str(current_state.get("templeton_stage", "회의")),
+                "templeton_code": str(
+                    {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}.get(
+                        str(current_state.get("templeton_stage", "회의")), "T1"
+                    )
+                ),
+                "marks_pendulum": float(current_state.get("pendulum", 0.0) or 0.0),
+                "marks_stage": str(current_state.get("marks_stage", "중립·균형")),
+                "marks_code": "H+"
+                if float(current_state.get("pendulum", 0.0) or 0.0) >= 12
+                else "H-"
+                if float(current_state.get("pendulum", 0.0) or 0.0) <= -12
+                else "H0",
+                "intersection_label": str(current_state.get("label", "혼합·관망")),
+            }
+        )
     st.markdown('<div class="section-label">날짜별 심리 위치 이동</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="briefing-intro">각 점은 해당 날짜까지 관측된 채팅만으로 계산한 누적 위치입니다. 회색 점은 과거, 주황색 큰 점은 현재입니다.</div>',
+        '<div class="briefing-intro">각 점은 해당 날짜까지 관측된 채팅만으로 계산한 누적 위치입니다. 회색 점은 과거, 주황색 큰 점은 현재입니다. ChatGPT 정밀 모드가 실행된 경우 주황색 현재 점만 구조화 분석 결과로 보정합니다.</div>',
         unsafe_allow_html=True,
     )
-    st.markdown(_kostolany_history_svg(history, stage), unsafe_allow_html=True)
-    st.markdown(_templeton_history_svg(history), unsafe_allow_html=True)
-    st.markdown(_marks_history_svg(history), unsafe_allow_html=True)
+    st.markdown(_kostolany_history_svg(plot_history, stage), unsafe_allow_html=True)
+    st.markdown(_templeton_history_svg(plot_history), unsafe_allow_html=True)
+    st.markdown(_marks_history_svg(plot_history), unsafe_allow_html=True)
     with st.expander("날짜별 판정 데이터 보기"):
         st.dataframe(
             [
@@ -1093,7 +1189,7 @@ def _render_theory_history_charts(
                     "진자": f'{float(row["marks_pendulum"]):+.1f}',
                     "분류 표본": int(row["sample_size"]),
                 }
-                for row in history
+                for row in plot_history
             ],
             use_container_width=True,
             hide_index=True,
@@ -1105,8 +1201,16 @@ def _render_investor_briefing(
     owner_id: str,
     source_id: str | None,
     metrics: list[dict[str, Any]],
+    profiles: list[dict[str, Any]] | None = None,
+    ai_analysis: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     stage = infer_kostolany_stage(metrics)
+    stage = _apply_ai_overlay(stage, ai_analysis)
+    if ai_analysis:
+        st.markdown(
+            '<div class="ai-brief-panel"><div class="ai-note">ChatGPT 구조화 분석을 현재 그래프 위치에 반영했습니다. 주황색 현재 점은 AI가 읽은 전환을 표시하고, 날짜별 과거 점은 미래정보 누출을 막기 위해 규칙엔진 누적 이력으로 유지합니다.</div></div>',
+            unsafe_allow_html=True,
+        )
     _render_theory_briefing(stage, metrics)
     _render_theory_history_charts(metrics, stage)
     st.markdown('<div class="section-label">대화 속 대표 참여자 3명</div>', unsafe_allow_html=True)
@@ -1114,7 +1218,7 @@ def _render_investor_briefing(
         '<div class="briefing-intro">아래 카드는 이 TXT에서 실제로 관측된 참여자 중 상승·하락·혼합 방향성이 가장 대비되는 3명을 골라, 근거 발언과 함께 설명한 결과입니다. 익명 가명과 표본 수를 함께 표시합니다.</div>',
         unsafe_allow_html=True,
     )
-    profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
+    profiles = profiles if profiles is not None else _participant_profiles(repository, owner_id, source_id, limit=3)
     if not profiles:
         st.info("투자 관련 발언이 있는 참여자가 아직 없습니다. TXT를 업로드하면 이곳에 3인의 관점이 생성됩니다.")
     else:
@@ -1427,6 +1531,144 @@ def _conversation_samples(
     return samples[:60]
 
 
+def _conversation_timeline(
+    repository: Any,
+    owner_id: str,
+    source_id: str | None,
+    *,
+    max_rows: int = 1600,
+) -> list[dict[str, Any]]:
+    """Build a chronological, redacted context sample for the AI pass.
+
+    Newest-only samples were the largest accuracy gap with the reference
+    ChatGPT analysis.  This keeps coverage across the whole period while
+    reserving space for rows that contain a position/trade action or a
+    directional change.
+    """
+
+    try:
+        rows = list(
+            repository.conversation_rows(
+                owner_id,
+                source_id,
+                limit=12000,
+                relevant_only=True,
+            )
+        )
+    except Exception:
+        return []
+    if not rows:
+        return []
+
+    selected: set[int] = set()
+    if len(rows) <= max_rows:
+        selected.update(range(len(rows)))
+    else:
+        # Uniform coverage prevents a large early upload from hiding the most
+        # recent turn, while priority rows preserve actual position changes.
+        uniform_budget = max(1, max_rows - min(250, max_rows // 4))
+        for index in range(uniform_budget):
+            selected.add(round(index * (len(rows) - 1) / max(1, uniform_budget - 1)))
+        priority = [
+            index
+            for index, row in enumerate(rows)
+            if str(row.get("position", "unknown")) != "unknown"
+            or "trade_action" in str(row.get("expression_types", ""))
+            or str(row.get("stance", "unknown")) in {"bullish", "bearish", "skeptical", "euphoric"}
+        ]
+        # Priority rows can still be numerous. Sample them across the whole
+        # period instead of filling the remaining budget with the oldest rows.
+        priority_budget = max_rows - len(selected)
+        if len(priority) > priority_budget:
+            priority = [
+                priority[round(i * (len(priority) - 1) / max(1, priority_budget - 1))]
+                for i in range(priority_budget)
+            ]
+        for index in priority:
+            if len(selected) >= max_rows:
+                break
+            selected.add(index)
+        if len(selected) > max_rows:
+            selected = set(sorted(selected)[:max_rows])
+
+    compact: list[dict[str, Any]] = []
+    for index in sorted(selected):
+        row = rows[index]
+        compact.append(
+            {
+                "date_time": str(row.get("event_at", "")),
+                "author": str(row.get("author_alias", "가명 참여자")),
+                "text": str(row.get("text_redacted", ""))[:320],
+                "forecast": str(row.get("forecast", "unknown")),
+                "position": str(row.get("position", "unknown")),
+                "stance": str(row.get("stance", "unknown")),
+                "emotion": str(row.get("emotion", "unknown")),
+                "confidence": round(float(row.get("confidence", 0) or 0), 3),
+                "sarcasm_flag": bool(row.get("sarcasm_flag", 0)),
+                "quote_flag": bool(row.get("is_quote", 0)),
+            }
+        )
+    return compact
+
+
+def _participant_transition_payload(
+    timeline: list[dict[str, Any]],
+    *,
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    """Summarise same-participant directional changes from the timeline."""
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in timeline:
+        grouped[str(row.get("author", "가명 참여자"))].append(row)
+    if len(timeline) < 2:
+        return []
+    split_at = timeline[len(timeline) // 2].get("date_time", "")
+
+    def direction(row: dict[str, Any]) -> str:
+        position = str(row.get("position", "unknown"))
+        stance = str(row.get("stance", "unknown"))
+        if position == "long" or stance in {"bullish", "euphoric"}:
+            return "상승·롱"
+        if position == "short" or stance in {"bearish", "skeptical"}:
+            return "하락·숏"
+        if position == "flat" or stance == "hope":
+            return "관망·희망"
+        if stance == "mixed":
+            return "혼합"
+        return "미관측"
+
+    output: list[dict[str, Any]] = []
+    for alias, rows in grouped.items():
+        before = [row for row in rows if str(row.get("date_time", "")) <= str(split_at)]
+        after = [row for row in rows if str(row.get("date_time", "")) > str(split_at)]
+        before_directional = [row for row in before if direction(row) not in {"미관측", "혼합"}]
+        after_directional = [row for row in after if direction(row) not in {"미관측", "혼합"}]
+        if not before_directional or not after_directional:
+            continue
+        first = before_directional[-1]
+        latest = after_directional[-1]
+        before_label = direction(first)
+        after_label = direction(latest)
+        if before_label == after_label:
+            continue
+        output.append(
+            {
+                "alias": alias,
+                "before": before_label,
+                "after": after_label,
+                "change": f"{before_label} → {after_label}",
+                "dates": [str(first.get("date_time", ""))[:10], str(latest.get("date_time", ""))[:10]],
+                "evidence": [str(first.get("text", ""))[:180], str(latest.get("text", ""))[:180]],
+                "confidence": round(
+                    (float(first.get("confidence", 0) or 0) + float(latest.get("confidence", 0) or 0)) / 2,
+                    3,
+                ),
+            }
+        )
+    return sorted(output, key=lambda row: (row["dates"][-1], row["alias"]), reverse=True)[:limit]
+
+
 def _chatgpt_payload(
     overview: dict[str, Any],
     metrics: list[dict[str, Any]],
@@ -1434,6 +1676,8 @@ def _chatgpt_payload(
     flow: dict[str, Any] | None,
     samples: list[dict[str, Any]],
     market_snapshot: dict[str, Any] | None = None,
+    timeline: list[dict[str, Any]] | None = None,
+    participant_transitions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     profile_payload = []
     for profile in profiles:
@@ -1488,10 +1732,18 @@ def _chatgpt_payload(
             "items": market_items,
         }
     return {
-        "scope": "선택한 표본의 전체 대화 집계",
+        "scope": "선택한 표본의 전체 대화 집계와 시간순 가명화 맥락",
+        "analysis_contract": {
+            "primary_question": "최근 심리가 이전 심리에서 어떻게 바뀌었는가",
+            "separate_forecast_from_position": True,
+            "separate_psychological_opportunity_from_technical_confirmation": True,
+            "timeline_is_redacted": True,
+        },
         "overview": overview,
         "daily_metrics": metrics,
         "three_perspectives": profile_payload,
+        "participant_transitions": participant_transitions or [],
+        "chronological_timeline": timeline or [],
         "redacted_representative_samples": samples,
         "kospi_flow": flow_payload,
         "market_snapshot": market_payload,
@@ -1557,23 +1809,23 @@ def _render_chatgpt_briefing(
     profiles: list[dict[str, Any]],
     flow: dict[str, Any] | None,
     market_snapshot: dict[str, Any] | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     st.markdown('<div class="section-label">전체 대화 분석 글 · ChatGPT</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="ai-brief-panel"><div class="ai-note">전체 대화의 숫자 집계는 로컬 규칙엔진으로 먼저 계산합니다. ChatGPT에는 원문 대신 가명화된 집계·대표 표본·선택한 공개 수급·시장 스냅샷만 전송합니다. 원문 저장 여부와 별개로 외부 전송 동의가 필요합니다.</div></div>',
+        '<div class="ai-brief-panel"><div class="ai-note">규칙엔진은 무료로 전체를 집계하고, ChatGPT 정밀 모드는 가명화된 시간순 표본·동일 참여자 전환·날짜별 집계·선택한 공개 수급을 함께 읽어 현재 그래프의 전환 위치를 보정합니다. 원문 저장 여부와 별개로 외부 전송 동의가 필요합니다.</div></div>',
         unsafe_allow_html=True,
     )
     with st.expander("규칙엔진 전체 대화 요약", expanded=True):
         st.markdown(_rules_conversation_brief(overview, metrics, profiles, flow, market_snapshot))
     consent = st.checkbox(
-        "가명화된 집계와 대표 표본을 ChatGPT에 전송해 분석 글을 작성하는 데 동의합니다.",
+        "가명화된 집계·시간순 표본·참여자 전환을 ChatGPT에 전송해 정밀 분석하는 데 동의합니다.",
         key="chatgpt_summary_consent",
     )
     monthly_limit = int(_secret("AI_MONTHLY_LIMIT", 100) or 100)
     usage = repository.get_ai_usage(owner_id, month_key())
     st.caption(f"이번 달 ChatGPT 요약 사용량 {int(usage.get('calls', 0) or 0)} / {monthly_limit}회")
     if st.button(
-        "ChatGPT로 전체 대화 분석 글 작성",
+        "ChatGPT 정밀 모드 · 전체 대화·전환 분석",
         key="generate_chatgpt_summary",
         type="primary",
         use_container_width=True,
@@ -1591,6 +1843,8 @@ def _render_chatgpt_briefing(
             if not analyzer.available:
                 st.warning("OPENAI_API_KEY가 공개앱 Secrets에 없어 ChatGPT 분석을 실행할 수 없습니다. 규칙엔진 요약은 계속 사용할 수 있습니다.")
             else:
+                timeline = _conversation_timeline(repository, owner_id, source_id)
+                transitions = _participant_transition_payload(timeline)
                 payload = _chatgpt_payload(
                     overview,
                     metrics,
@@ -1598,17 +1852,30 @@ def _render_chatgpt_briefing(
                     flow,
                     _conversation_samples(repository, owner_id, source_id),
                     market_snapshot,
+                    timeline=timeline,
+                    participant_transitions=transitions,
                 )
                 try:
-                    with st.spinner("전체 대화 집계와 대표 표본을 ChatGPT가 읽는 중입니다..."):
-                        text = analyzer.summarize_conversation(payload)
+                    with st.spinner("시간순 대화·참여자 전환·시장 흐름을 ChatGPT가 대조하는 중입니다..."):
+                        analysis = analyzer.analyze_conversation(payload)
                     repository.increment_ai_usage(owner_id, month_key())
-                    st.session_state["chatgpt_summary"] = text
-                except Exception:
-                    st.error("ChatGPT 분석에 실패했습니다. API 키·모델 설정과 호출 상한을 확인해 주세요.")
-    if st.session_state.get("chatgpt_summary"):
+                    st.session_state["chatgpt_analysis"] = analysis
+                    st.session_state["chatgpt_analysis_source_id"] = source_id or "__all__"
+                    st.session_state["chatgpt_summary"] = str(analysis.get("markdown", ""))
+                except Exception as exc:
+                    st.error(f"ChatGPT 정밀 분석에 실패했습니다: {str(exc)[:240]}")
+    source_key = source_id or "__all__"
+    analysis = st.session_state.get("chatgpt_analysis")
+    if st.session_state.get("chatgpt_analysis_source_id") != source_key:
+        analysis = None
+    if isinstance(analysis, dict) and analysis.get("markdown"):
         st.markdown("### ChatGPT 생성 글")
-        st.markdown(st.session_state["chatgpt_summary"])
+        st.markdown(str(analysis["markdown"]))
+        transitions = analysis.get("participant_transitions") or []
+        if transitions:
+            with st.expander("ChatGPT가 확인한 동일 참여자 전환", expanded=False):
+                st.dataframe(transitions, use_container_width=True, hide_index=True)
+    return analysis if isinstance(analysis, dict) else None
 
 
 def _page_header(eyebrow: str, title: str, subtitle: str) -> None:
@@ -1793,7 +2060,7 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
     st.markdown(
         """
         <div class="hero-card">
-            <span class="hero-badge"><span class="status-dot"></span> RULES ENGINE 2.0</span>
+            <span class="hero-badge"><span class="status-dot"></span> HYBRID ENGINE 3.0</span>
             <h3>오늘의 심리 흐름을 시작하세요</h3>
             <p>카카오톡 TXT를 업로드하면 메시지 중복을 정리하고, 가명화된 심리 지표를 자동으로 쌓습니다.</p>
         </div>
@@ -1819,10 +2086,10 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
             column.metric(label, value)
 
     metrics = repository.daily_metrics(owner_id, source_id)
-    profiles = _render_investor_briefing(repository, owner_id, source_id, metrics)
+    profiles = _participant_profiles(repository, owner_id, source_id, limit=3)
     market_snapshot = _render_market_snapshot()
     flow = ((market_snapshot or {}).get("items") or {}).get("kospi_flow") if market_snapshot else None
-    _render_chatgpt_briefing(
+    ai_analysis = _render_chatgpt_briefing(
         repository,
         owner_id,
         source_id,
@@ -1831,6 +2098,14 @@ def render_dashboard(repository: Any, owner_id: str) -> None:
         profiles,
         flow,
         market_snapshot,
+    )
+    _render_investor_briefing(
+        repository,
+        owner_id,
+        source_id,
+        metrics,
+        profiles=profiles,
+        ai_analysis=ai_analysis,
     )
     if not metrics:
         st.info("아직 분석 데이터가 없습니다. TXT 파일을 업로드해 주세요.")
@@ -2522,7 +2797,7 @@ def render_settings(repository: Any, owner_id: str) -> None:
     st.subheader("시스템 상태")
     st.json(
         {
-            "rules_engine": "rules-2.0.0",
+            "rules_engine": "hybrid-rules-3.0.0",
             "ai_configured": bool(_secret("OPENAI_API_KEY")),
             "ai_monthly_limit": int(_secret("AI_MONTHLY_LIMIT", 100)),
             "google_sheets_configured": isinstance(repository, GoogleSheetsRepository),

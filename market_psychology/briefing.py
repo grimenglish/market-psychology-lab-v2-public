@@ -72,6 +72,42 @@ def _weighted_polarity(metrics: list[dict[str, Any]]) -> float:
     ) / total
 
 
+def _row_signal(row: dict[str, Any]) -> float:
+    """Estimate a day's directional signal without collapsing dimensions.
+
+    Forecast/stance is the primary signal.  Position is a smaller secondary
+    signal because a person can hold a long while openly expecting a decline,
+    or short while merely hedging.  Older restored rows do not have the new
+    context fields, so the function gracefully falls back to the original
+    stance-only balance.
+    """
+
+    classified = int(row.get("classified", 0) or 0)
+    if not classified:
+        return 0.0
+    bullish = int(row.get("bullish", 0) or 0) + int(row.get("euphoric", 0) or 0)
+    bearish = int(row.get("bearish", 0) or 0) + int(row.get("skeptical", 0) or 0)
+    stance_balance = (bullish - bearish) / classified
+    long_count = int(row.get("long_count", 0) or 0)
+    short_count = int(row.get("short_count", 0) or 0)
+    position_total = long_count + short_count
+    if not position_total:
+        return round(stance_balance, 4)
+    position_balance = (long_count - short_count) / position_total
+    return round(stance_balance * 0.7 + position_balance * 0.3, 4)
+
+
+def _period_signal(metrics: list[dict[str, Any]]) -> float:
+    total = sum(int(row.get("classified", 0) or 0) for row in metrics)
+    if not total:
+        return 0.0
+    return round(
+        sum(_row_signal(row) * int(row.get("classified", 0) or 0) for row in metrics)
+        / total,
+        4,
+    )
+
+
 def select_contrasting_profiles(
     profiles: list[dict[str, Any]],
     *,
@@ -278,11 +314,39 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     euphoric_ratio = euphoric / classified
     skeptical_ratio = skeptical / classified
 
-    recent = metrics[-3:]
-    prior = metrics[-6:-3] if len(metrics) > 3 else metrics[:-3]
-    momentum = _weighted_polarity(recent) - _weighted_polarity(prior)
+    if len(metrics) > 3:
+        recent = metrics[-3:]
+        prior = metrics[-6:-3]
+    elif len(metrics) > 1:
+        recent = metrics[-1:]
+        prior = metrics[:-1]
+    else:
+        recent = metrics
+        prior = []
+    recent_signal = _period_signal(recent)
+    prior_signal = _period_signal(prior)
+    # Keep the old polarity measure for backwards-compatible history exports,
+    # but use the context-aware signal for turning points.
+    momentum = recent_signal - prior_signal
+    negative_reversal = prior_signal >= 0.08 and recent_signal <= -0.08
+    positive_reversal = prior_signal <= -0.08 and recent_signal >= 0.08
+    transition_code = ""
+    risk_code = ""
 
-    if bull_ratio >= 0.62 and euphoric_ratio >= 0.12:
+    if negative_reversal:
+        # This is the situation the reference ChatGPT analysis called
+        # "A1 재검증 / B3 회귀 위험": the older accumulation/early-rise idea
+        # is being tested by a recent change in speech and positions.  Do not
+        # jump straight to capitulation from a single bad session.
+        index = 1
+        transition_code = "A1 재검증"
+        risk_code = "B3 회귀 위험"
+        reason = "이전의 상승 기대가 최근 하락·청산 발언으로 다시 시험받고 있어 A1 재검증과 B3 회귀 위험을 함께 표시합니다."
+    elif positive_reversal:
+        index = 1
+        transition_code = "B3 회복 시도"
+        reason = "이전의 공포·하락 흐름에서 최근 반등·매수 발언이 늘어 회복 시도로 표시합니다."
+    elif bull_ratio >= 0.62 and euphoric_ratio >= 0.12:
         index = 3
         reason = "상승 발언과 도취 발언이 동시에 높아 기대가 과열될 수 있는 모습입니다."
     elif bear_ratio >= 0.62 and bull_ratio >= 0.10 and momentum > 0.03:
@@ -320,6 +384,16 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
     confidence = 0.38 + min(0.25, classified / 1000) + min(0.28, signal_strength * 0.6)
     if classified < 30:
         confidence = min(confidence, 0.55)
+    if negative_reversal or positive_reversal:
+        confidence = min(confidence, 0.72)
+    authors = sum(int(row.get("authors", 0) or 0) for row in recent)
+    if authors and authors < 3:
+        confidence = min(confidence, 0.55)
+    context_total = sum(int(row.get("classified", 0) or 0) for row in recent)
+    quote_rate = sum(int(row.get("quote_count", 0) or 0) for row in recent) / max(1, context_total)
+    sarcasm_rate = sum(int(row.get("sarcasm_count", 0) or 0) for row in recent) / max(1, context_total)
+    if quote_rate > 0.25 or sarcasm_rate > 0.25:
+        confidence = min(confidence, 0.62)
     confidence = round(min(0.95, confidence), 3)
     return {
         **KOSTOLANY_STAGES[index],
@@ -330,6 +404,15 @@ def infer_kostolany_stage(metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "euphoric_ratio": round(euphoric_ratio, 4),
         "skeptical_ratio": round(skeptical_ratio, 4),
         "momentum": round(momentum, 4),
+        "recent_signal": round(recent_signal, 4),
+        "prior_signal": round(prior_signal, 4),
+        "negative_reversal": negative_reversal,
+        "positive_reversal": positive_reversal,
+        "transition_code": transition_code,
+        "risk_code": risk_code,
+        "recent_authors": authors,
+        "recent_quote_rate": round(quote_rate, 4),
+        "recent_sarcasm_rate": round(sarcasm_rate, 4),
         "sample_size": classified,
         "reason": reason,
     }
@@ -348,16 +431,18 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
     euphoric_ratio = float(stage.get("euphoric_ratio", 0.0) or 0.0)
     kostolany_index = int(stage.get("index", 1) or 1)
 
-    if bull_ratio >= 0.55 and euphoric_ratio >= 0.12:
+    signal = float(stage.get("recent_signal", bull_ratio - bear_ratio) or 0.0)
+    recent_euphoric = float(stage.get("recent_euphoric_ratio", euphoric_ratio) or 0.0)
+    if signal >= 0.32 and (euphoric_ratio >= 0.12 or recent_euphoric >= 0.12):
         templeton_stage = "도취"
-    elif bull_ratio >= 0.55:
+    elif signal >= 0.16:
         templeton_stage = "낙관"
-    elif bear_ratio >= 0.55:
+    elif signal <= -0.28:
         templeton_stage = "비관"
     else:
         templeton_stage = "회의"
 
-    pendulum = round((bull_ratio - bear_ratio) * 100, 1)
+    pendulum = round(signal * 100, 1)
     if pendulum >= 12:
         marks_stage = "위험선호 쪽"
         marks_code = "H+"
@@ -368,7 +453,15 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         marks_stage = "중립·균형"
         marks_code = "H0"
 
-    if kostolany_index >= 5:
+    transition_code = str(stage.get("transition_code", "") or "")
+    risk_code = str(stage.get("risk_code", "") or "")
+    if transition_code == "A1 재검증":
+        code, label = "A1", "A1 재검증 · B3 회귀 위험"
+        summary = "이전 상승 기대가 최근 하락·청산 흐름으로 다시 시험받는 구간입니다. 심리적 매력과 기술적 확인을 분리해 보세요."
+    elif transition_code == "B3 회복 시도":
+        code, label = "B3", "B3 회복 시도 · 확인 필요"
+        summary = "공포 이후 반등·매수 발언이 늘었지만 회복이 추세 전환인지 단기 반등인지 아직 분리해야 합니다."
+    elif kostolany_index >= 5:
         code, label = "C2", "투매·절망"
         summary = "세 관점의 교집합은 방어가 우선인 약세 극단입니다. 공포와 실제 훼손을 분리해 확인해야 합니다."
     elif kostolany_index >= 4:
@@ -387,6 +480,33 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         code, label = "M0", "혼합·관망"
         summary = "세 관점의 방향이 엇갈리는 교집합입니다. 한쪽 결론보다 반대 시나리오와 대응 기준을 먼저 세워야 합니다."
 
+    # A consented ChatGPT pass may provide a structured contextual overlay.
+    # Rules remain the fallback, while the overlay keeps the graph and the
+    # generated narrative on the same current position.
+    ai_intersection = stage.get("ai_intersection")
+    if isinstance(ai_intersection, dict):
+        code = str(ai_intersection.get("code") or code)
+        label = str(ai_intersection.get("label") or label)
+        summary = str(ai_intersection.get("summary") or summary)
+    ai_templeton = str(stage.get("ai_templeton_stage", "") or "")
+    if ai_templeton in {"비관", "회의", "낙관", "도취"}:
+        templeton_stage = ai_templeton
+    ai_marks_axis = stage.get("ai_marks_axis")
+    if ai_marks_axis is not None:
+        try:
+            pendulum = round(max(-100.0, min(100.0, float(ai_marks_axis))), 1)
+        except (TypeError, ValueError):
+            pass
+    if pendulum >= 12:
+        marks_stage = "위험선호 쪽"
+        marks_code = "H+"
+    elif pendulum <= -12:
+        marks_stage = "위험회피 쪽"
+        marks_code = "H-"
+    else:
+        marks_stage = "중립·균형"
+        marks_code = "H0"
+
     templeton_code = {"비관": "T0", "회의": "T1", "낙관": "T2", "도취": "T3"}[templeton_stage]
     return {
         "code": code,
@@ -395,6 +515,9 @@ def infer_intersection_state(stage: dict[str, Any]) -> dict[str, Any]:
         "confidence": float(stage.get("confidence", 0.0) or 0.0),
         "sample_size": int(stage.get("sample_size", 0) or 0),
         "pendulum": pendulum,
+        "transition_code": transition_code,
+        "risk_code": risk_code,
+        "recent_signal": signal,
         "marks_stage": marks_stage,
         "templeton_stage": templeton_stage,
         "axes": {
@@ -464,6 +587,10 @@ def build_theory_history(
                 if float(state.get("pendulum", 0.0) or 0.0) <= -12
                 else "H0",
                 "intersection_code": str(state.get("code", "M0")),
+                "intersection_label": str(state.get("label", "혼합·관망")),
+                "transition_code": str(state.get("transition_code", "")),
+                "risk_code": str(state.get("risk_code", "")),
+                "recent_signal": float(state.get("recent_signal", 0.0) or 0.0),
             }
         )
 

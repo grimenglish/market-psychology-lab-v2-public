@@ -26,3 +26,26 @@ def test_media_message_is_not_directional():
     result = analyze_message("사진", author="알림봇")
     assert result.is_bot is True
     assert result.is_relevant is False
+
+
+def test_market_flow_and_trade_actions_are_relevant():
+    flow = analyze_message("외인 던지네 기관 방어")
+    trade = analyze_message("장초에 롱 샀다가 손절하고 숏 재진입")
+    shorthand = analyze_message("곱 익절")
+
+    assert flow.is_relevant is True
+    assert flow.target != "general"
+    assert trade.is_relevant is True
+    assert trade.position == "mixed"
+    assert "trade_action" in trade.expression_types
+    assert shorthand.is_relevant is True
+    assert shorthand.position == "short"
+
+
+def test_report_bot_is_not_counted_as_human_sentiment():
+    result = analyze_message(
+        "코스피 5,411.72p 하락 1.93% 상승 172 보합 35 하락 700",
+        author="드리고봇G",
+    )
+    assert result.is_bot is True
+    assert result.is_relevant is False
